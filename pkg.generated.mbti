@@ -1,5 +1,5 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "caassien/lzfsescope"
+package "cstoooo/lzfsescope"
 
 // Values
 pub const BLOCK_END : Int32 = 0x24787662
