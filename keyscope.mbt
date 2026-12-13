@@ -38,7 +38,8 @@ pub suberror DecodeError {
 /// Renders an error for a human.
 pub fn DecodeError::to_string(self : DecodeError) -> String {
   match self {
-    BadMagic(magic~) => "not an LZFSE or LZVN stream: magic 0x\{hex(magic)}"
+    BadMagic(magic~) =>
+      "not an LZFSE, LZVN or Apple Archive stream: magic 0x\{hex(magic)}"
     OutOfBounds(what~, offset~, size~, limit~) =>
       "\{what}: [\{offset}, \{offset} + \{size}) is outside the readable range ending at \{limit}"
     Corrupt(what~, detail~) => "\{what}: \{detail}"

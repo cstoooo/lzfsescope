@@ -160,6 +160,12 @@ pub fn decode(src : Bytes) -> Bytes raise DecodeError {
       continue
     }
     if magic == BLOCK_V2 {
+      // A `bvx2` block always starts its own match history: the encoder resets
+      // the distance every time it switches to the entropy-coded form, so a
+      // match in this block cannot reach past the start of the block.
+      // `decode_v2` is given the bytes written so far only so that a match
+      // that reaches back over the boundary can be reported as the corruption
+      // it is, rather than silently producing bytes from the previous block.
       let block = decode_v2(cur, out.to_bytes())
       out.write_bytes(block)
       continue

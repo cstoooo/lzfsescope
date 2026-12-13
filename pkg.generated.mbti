@@ -20,11 +20,19 @@ pub const L_STATES : Int32 = 64
 
 pub const M_STATES : Int32 = 64
 
+pub fn aar_decode(Bytes) -> Bytes raise DecodeError
+
+pub fn aar_index(Bytes) -> AarIndex raise DecodeError
+
+pub fn aar_inspect(Bytes) -> String raise DecodeError
+
 pub fn decode(Bytes) -> Bytes raise DecodeError
 
 pub fn hex(Int32) -> String
 
 pub fn inspect(Bytes) -> String raise DecodeError
+
+pub fn is_apple_archive(Bytes) -> Bool
 
 pub fn stream_size(Bytes) -> Int32 raise DecodeError
 
@@ -40,6 +48,18 @@ pub suberror DecodeError {
 pub fn DecodeError::to_string(Self) -> String
 
 // Types and methods
+pub(all) struct AarBlock {
+  offset : Int64
+  size : Int64
+  raw : Int64
+  compressed : Bool
+}
+
+pub(all) struct AarIndex {
+  block_size : Int64
+  blocks : Array[AarBlock]
+}
+
 pub(all) struct BitStream {
   bytes : Bytes
   mut pos : Int32

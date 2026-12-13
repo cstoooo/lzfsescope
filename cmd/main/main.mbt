@@ -9,6 +9,7 @@
 struct Options {
   path : String
   inspect_only : Bool
+  archive : Bool
   usage : Bool
 }
 
@@ -17,6 +18,7 @@ struct Options {
 fn parse_args(args : Array[String]) -> Options raise Error {
   let mut path = ""
   let mut inspect_only = false
+  let mut archive = false
   let mut usage = false
   let mut i = 1
   while i < args.length() {
@@ -25,6 +27,8 @@ fn parse_args(args : Array[String]) -> Options raise Error {
       usage = true
     } else if a == "--inspect" {
       inspect_only = true
+    } else if a == "--archive" {
+      archive = true
     } else if a.has_prefix("-") {
       raise Failure("unknown option: \{a}")
     } else if path == "" {
@@ -34,16 +38,18 @@ fn parse_args(args : Array[String]) -> Options raise Error {
     }
     i = i + 1
   }
-  Options::{ path, inspect_only, usage, }
+  Options::{ path, inspect_only, archive, usage, }
 }
 
 ///|
 /// The banner.
 fn usage() -> String {
-  "usage: lzfsescope [--inspect] <file>\n\n" +
+  "usage: lzfsescope [--inspect] [--archive] <file>\n\n" +
   "  --inspect   report the stream's blocks without decoding them\n" +
+  "  --archive   read the file as an Apple Archive (.aar) rather than an\n" +
+  "              LZFSE stream, and write its archive payload\n" +
   "  -h, --help  print this message\n\n" +
-  "Writes the decoded bytes to standard output."
+  "Writes the decoded bytes to <file>.out."
 }
 
 ///|
@@ -72,6 +78,33 @@ fn main {
       @env.exit(1)
       return
     }
+  }
+  if opts.archive && opts.inspect_only {
+    let report = @lib.aar_inspect(bytes) catch {
+      e => {
+        eprintln("not an Apple Archive: \{e.to_string()}")
+        @env.exit(1)
+        return
+      }
+    }
+    println(report)
+    return
+  }
+  if opts.archive {
+    let payload = @lib.aar_decode(bytes) catch {
+      e => {
+        eprintln("archive failed: \{e.to_string()}")
+        @env.exit(1)
+        return
+      }
+    }
+    @fs.write_bytes_to_file(opts.path + ".out", payload) catch {
+      _ => {
+        eprintln("cannot write the decoded bytes beside " + opts.path)
+        @env.exit(1)
+      }
+    }
+    return
   }
   if opts.inspect_only {
     let report = @lib.inspect(bytes) catch {

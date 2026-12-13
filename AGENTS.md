@@ -8,6 +8,7 @@ Notes for anyone — human or agent — making a change here.
 lzfse.mbt        block dispatch, bvx- and bvx2 blocks, the public API
 lzvn.mbt         the bvxn instruction stream and its opcode table
 fse.mbt          the entropy coder: tables, bit stream, value codes
+aar.mbt          the Apple Archive block layer around an LZFSE payload
 keyscope.mbt     DecodeError and hex()
 cmd/main/        the command line
 tools/sweep/     scans a file for streams and decodes them
@@ -71,12 +72,16 @@ what it caught.
 
 ## Scope
 
-In: `bvx-`, `bvxn`, `bvx2`, and the Apple Archive container.
+In: `bvx-`, `bvxn`, `bvx2`, and the Apple Archive container (`aar.mbt`).
 
 Out, deliberately:
 
 - `bvx1` blocks. Implemented as `Unsupported` rather than wrongly. Nothing in
   951 asset catalogs reached one.
+- The Apple Archive *entry* layer. `aar_decode` returns the archive payload;
+  the `AA01` headers, field encoding and blob layout inside it are a second
+  format that nothing here parses.
+
 - `libcompression`'s standalone `.lzvn` file format. It is not the LZVN
   instruction stream; the body is undocumented, and Apple's own open-source
   decoder cannot read the files. See the note at the top of `lzvn.mbt`.

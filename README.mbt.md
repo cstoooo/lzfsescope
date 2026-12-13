@@ -34,6 +34,20 @@ kilobytes. Apple's own decoder handles it. Nothing in the sweep described below
 reached one, so it is unimplemented rather than broken, and `inspect` reports a
 `bvx1` block as unsupported instead of decoding it wrongly.
 
+## The Apple Archive container
+
+`.aar` files put an archive payload - entry headers, file data - inside a
+sequence of LZFSE-compressed blocks. `aar_decode` returns that payload, which is
+what an entry reader parses; `aar_inspect` reports the block structure without
+decoding anything.
+
+The block header is sixteen bytes and **big-endian**, which is the one part of
+these formats Apple wrote the other way round. A compressed block's `pbze`
+marker supplies the header in place of the first reserved word, with the sizes
+in the same order but twenty-four bytes further on. Neither is guessable from a
+hex dump, and both were worked out against files `aa` wrote at a known block
+size.
+
 ## What this does not decode
 
 `libcompression` also offers `COMPRESSION_LZVN`, which writes standalone
@@ -51,6 +65,12 @@ actually uses, which is the one inside `.ipsw` and `.aar` files.
 /// A whole stream.
 pub fn plain(packed : Bytes) -> Bytes raise DecodeError {
   decode(packed)
+}
+
+///|
+/// The archive payload inside a `.aar`.
+pub fn payload(aar : Bytes) -> Bytes raise DecodeError {
+  aar_decode(aar)
 }
 
 ///|
@@ -102,8 +122,16 @@ hash plus a length per stream. On the machine this was written on:
 
 ```
     951 asset catalogs
-  31778 streams decoded, 0 differing from Apple, 0 Apple decoded that we refused
+144076 streams decoded, 0 differing from Apple, 0 Apple decoded that we refused
 ```
+
+**Archives, end to end.** `aar_decode` is compared with `aa extract` from
+Apple's own `AppleArchive` framework: both are run on the same `.aar`, and the
+two extracted trees are compared file by file. A block boundary that lands in
+the wrong place moves every byte after it, so a tree that matches is a stronger
+statement than a length that matches. Five `.aar` files are on the machine this
+was written on, four of them Hugging Face model bundles and one a 1,524-file
+resource database; all five produce identical trees.
 
 **Differential fixtures in CI.** The fixtures are Apple's output, so they can
 only be regenerated on a machine with `libcompression`; the manual macOS job
@@ -115,12 +143,14 @@ without being wrong on the other.
 ## Command line
 
 ```
-usage: lzfsescope [--inspect] <file>
+usage: lzfsescope [--inspect] [--archive] <file>
 
   --inspect   report the stream's blocks without decoding them
+  --archive   read the file as an Apple Archive (.aar) rather than an
+              LZFSE stream, and write its archive payload
   -h, --help  print this message
 
-Writes the decoded bytes to standard output.
+Writes the decoded bytes to <file>.out.
 ```
 
 Built with `moon build cmd/main --target native --release`.
