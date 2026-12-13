@@ -74,3 +74,16 @@ jobs:
           moon update
           moon test
           moon test --target wasm
+
+      # The archive layer is checked against `aa`, which is part of macOS and
+      # has no equivalent elsewhere. A tree comparison rather than a byte one:
+      # `aa convert` re-encodes the entry headers it rewrites, so the payload
+      # differs in bytes while the files inside it do not.
+      - name: Check the archive layer against aa
+        run: |
+          find /Applications /Users -name '*.aar' 2>/dev/null | head -20 > /tmp/aars.txt
+          if [ -s /tmp/aars.txt ]; then
+            python3 scripts/archive_check.py /tmp/aars.txt
+          else
+            echo "no .aar files on this runner, skipping"
+          fi
