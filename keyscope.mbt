@@ -1,0 +1,82 @@
+// Reading LZFSE, LZVN and Apple Archive streams.
+//
+// The formats are Apple's: LZFSE and LZVN are implemented in
+// `libcompression` and documented in the `lzfse` and `lzvn` formats the
+// open-source `lzfse` project describes; Apple Archive (`.aar`) is the
+// container Apple ships `.ipsw` payloads and asset catalogs in. None of them
+// had a MoonBit implementation when this was written.
+//
+// The three layers are separate on purpose. LZVN is a small LZ77 variant with
+// fixed-size state; LZFSE is a block format that uses FSE for the literals and
+// the length/distance pairs; AAR is a container that happens to use LZFSE for
+// its payload. A bug in one is not a bug in the others, and the tests are
+// organised so a failure says which layer.
+
+///|
+/// Anything that can go wrong reading one of these streams.
+///
+/// The variants name *what* failed rather than carrying one message: a caller
+/// reading a stream it did not write needs to tell a truncated file from a
+/// malformed one, and a test asserting "this input is refused" is only
+/// meaningful if it can say why.
+pub suberror DecodeError {
+  /// A header or a checksum did not match what the format requires.
+  BadMagic(magic~ : Int32)
+  /// A field claims more bytes than the input holds.
+  OutOfBounds(what~ : String, offset~ : Int64, size~ : Int64, limit~ : Int64)
+  /// The stream is structurally valid but its content is not.
+  Corrupt(what~ : String, detail~ : String)
+  /// A value the format defines but this decoder does not implement.
+  Unsupported(what~ : String)
+  /// A length or distance outside the range the format allows.
+  BadValue(field~ : String, value~ : Int64)
+  /// The output would exceed the size the caller declared.
+  OutputOverflow(written~ : Int64, limit~ : Int64)
+}
+
+///|
+/// Renders an error for a human.
+pub fn DecodeError::to_string(self : DecodeError) -> String {
+  match self {
+    BadMagic(magic~) => "not an LZFSE or LZVN stream: magic 0x\{hex(magic)}"
+    OutOfBounds(what~, offset~, size~, limit~) =>
+      "\{what}: [\{offset}, \{offset} + \{size}) is outside the readable range ending at \{limit}"
+    Corrupt(what~, detail~) => "\{what}: \{detail}"
+    Unsupported(what~) => "unsupported: \{what}"
+    BadValue(field~, value~) => "\{field}: value \{value} is out of range"
+    OutputOverflow(written~, limit~) =>
+      "output: \{written} bytes written against a limit of \{limit}"
+  }
+}
+
+///|
+/// Formats an integer as lower-case hex, no prefix.
+pub fn hex(v : Int32) -> String {
+  let digits : Array[Char] = [
+    '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
+  ]
+  let out = StringBuilder()
+  let mut n = if v < 0 { -v } else { v }
+  if v < 0 {
+    out.write_char('-')
+  }
+  if n == 0 {
+    out.write_char('0')
+    return out.to_string()
+  }
+  let rev : Array[Char] = []
+  while n > 0 {
+    rev.push(digits[n % 16])
+    n = n / 16
+  }
+  for i in 0..<rev.length() {
+    out.write_char(rev[rev.length() - 1 - i])
+  }
+  out.to_string()
+}
+
+///|
+/// Renders the error the way `\{e}` does.
+impl Show for DecodeError with fn output(self, logger) {
+  logger.write_string(self.to_string())
+}

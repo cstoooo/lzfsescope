@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MoonBit
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> $GITHUB_PATH
+
+      - name: Show toolchain versions
+        run: |
+          moon version --all
+          moonc -v
+
+      - name: Update dependencies
+        run: moon update
+
+      - name: Check formatting
+        run: moon fmt --check
+
+      - name: Check
+        run: moon check --deny-warn
+
+      - name: Test
+        run: moon test
+
+      # The package asks for wasm, and its whole claim is that an Apple format
+      # can be read on a machine with no Apple framework on it. A native-only
+      # run leaves the backend untested, and the two backends do not agree on
+      # `Int`: on wasm it is 32 bits, and a `clz` written against 32-bit
+      # semantics silently returned the wrong answer on both. Running the same
+      # suite twice is what keeps that honest.
+      - name: Test (wasm)
+        run: moon test --target wasm
+
+      - name: Build CLI
+        run: moon build cmd/main
+
+  # The committed fixtures are Apple's own output, and the suite compares
+  # against them on every push. They can only be regenerated on a machine with
+  # libcompression, so that check runs here rather than in the job above: it
+  # confirms the fixtures on disk are still what Apple's encoder writes today,
+  # which is the one thing a Linux runner cannot tell you.
+  fixtures:
+    name: fixtures (macOS, manual)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MoonBit
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> $GITHUB_PATH
+
+      - name: Regenerate fixtures and check they are unchanged
+        run: |
+          ./internal/fixtures/make_fixtures.sh
+          git diff --exit-code internal/fixtures/
+
+      - name: Test against the regenerated fixtures
+        run: |
+          moon update
+          moon test
+          moon test --target wasm

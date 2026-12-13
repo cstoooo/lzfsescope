@@ -1,0 +1,7 @@
+import {
+  "cstoooo/lzfsescope" @lib,
+  "moonbitlang/core/env",
+  "moonbitlang/x/fs",
+}
+
+pkgtype(kind: "executable")

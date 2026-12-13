@@ -1,0 +1,65 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "caassien/lzfsescope"
+
+// Values
+pub const BLOCK_END : Int32 = 0x24787662
+
+pub const BLOCK_LZVN : Int32 = 0x6E787662
+
+pub const BLOCK_UNCOMPRESSED : Int32 = 0x2D787662
+
+pub const BLOCK_V1 : Int32 = 0x31787662
+
+pub const BLOCK_V2 : Int32 = 0x32787662
+
+pub const D_STATES : Int32 = 256
+
+pub const LITERAL_STATES : Int32 = 1024
+
+pub const L_STATES : Int32 = 64
+
+pub const M_STATES : Int32 = 64
+
+pub fn decode(Bytes) -> Bytes raise DecodeError
+
+pub fn hex(Int32) -> String
+
+pub fn inspect(Bytes) -> String raise DecodeError
+
+pub fn stream_size(Bytes) -> Int32 raise DecodeError
+
+// Errors
+pub suberror DecodeError {
+  BadMagic(magic~ : Int32)
+  OutOfBounds(what~ : String, offset~ : Int64, size~ : Int64, limit~ : Int64)
+  Corrupt(what~ : String, detail~ : String)
+  Unsupported(what~ : String)
+  BadValue(field~ : String, value~ : Int64)
+  OutputOverflow(written~ : Int64, limit~ : Int64)
+}
+pub fn DecodeError::to_string(Self) -> String
+
+// Types and methods
+pub(all) struct BitStream {
+  bytes : Bytes
+  mut pos : Int32
+  mut accum : UInt64
+  mut nbits : Int32
+}
+
+pub(all) struct FseEntry {
+  k : Int32
+  symbol : Int32
+  delta : Int32
+}
+
+pub(all) struct FseValueEntry {
+  total_bits : Int32
+  value_bits : Int32
+  delta : Int32
+  vbase : Int32
+}
+
+// Type aliases
+
+// Traits

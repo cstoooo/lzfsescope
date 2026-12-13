@@ -1,0 +1,27 @@
+== empty.lzfse
+decoded 0 bytes
+fnv cbf29ce484222325
+== lzvn_tail.lzfse
+decoded 903 bytes
+fnv 5d29ee72824db74c
+== mixed.lzfse
+decoded 12000 bytes
+fnv 67dacf8fef7723cb
+== noise100k.lzfse
+decoded 100000 bytes
+fnv 7fcd23c284cb42c3
+== noise1k.lzfse
+decoded 1024 bytes
+fnv 3cffaeb69428cab5
+== one.lzfse
+decoded 1 bytes
+fnv af63fc4c860222ec
+== repeat1k.lzfse
+decoded 1024 bytes
+fnv 14dbf96ffd1af725
+== text10k.lzfse
+decoded 10000 bytes
+fnv 05ee80750be6ae02
+== text200k.lzfse
+decoded 200000 bytes
+fnv c77c7787532dd288
