@@ -149,14 +149,14 @@ pub fn decode(src : Bytes) -> Bytes raise DecodeError {
     if magic == BLOCK_UNCOMPRESSED {
       let n_raw = cur.u32("lzfse: bvx- raw length")
       let body = cur.take(n_raw, "lzfse: bvx- body")
-      out.write_bytes(body)
+      out.write_bytesview(body)
       continue
     }
     if magic == BLOCK_LZVN {
       let n_raw = cur.u32("lzfse: bvxn raw length")
       let n_payload = cur.u32("lzfse: bvxn payload length")
       let body = cur.take(n_payload, "lzfse: bvxn body")
-      out.write_bytes(decode_lzvn_block(body, n_raw))
+      out.write_bytesview(decode_lzvn_block(body, n_raw))
       continue
     }
     if magic == BLOCK_V2 {
@@ -167,7 +167,7 @@ pub fn decode(src : Bytes) -> Bytes raise DecodeError {
       // that reaches back over the boundary can be reported as the corruption
       // it is, rather than silently producing bytes from the previous block.
       let block = decode_v2(cur, out.to_bytes())
-      out.write_bytes(block)
+      out.write_bytesview(block)
       continue
     }
     if magic == BLOCK_V1 {
@@ -552,56 +552,44 @@ pub fn stream_size(src : Bytes) -> Int32 raise DecodeError {
       saw_end = true
       break
     }
-    if magic == BLOCK_UNCOMPRESSED ||
-      magic == BLOCK_LZVN ||
-      magic == BLOCK_V2 ||
-      magic == BLOCK_V1 {
-      total = total + cur.u32("lzfse: block raw length")
-      if magic == BLOCK_UNCOMPRESSED {
-        // Already consumed the raw length; skip the body.
-        ignore(cur.take(read_back(cur, 4), "lzfse: bvx- body"))
-      } else if magic == BLOCK_LZVN {
-        ignore(
-          cur.take(cur.u32("lzfse: bvxn payload length"), "lzfse: bvxn body"),
-        )
-      } else {
-        raise Unsupported(what="lzfse: stream_size for FSE blocks")
-      }
-      continue
+    if magic == BLOCK_UNCOMPRESSED {
+      let n_raw = cur.u32("lzfse: bvx- raw length")
+      total = total + n_raw
+      ignore(cur.take(n_raw, "lzfse: bvx- body"))
+    } else if magic == BLOCK_LZVN {
+      let n_raw = cur.u32("lzfse: bvxn raw length")
+      let n_payload = cur.u32("lzfse: bvxn payload length")
+      total = total + n_raw
+      ignore(cur.take(n_payload, "lzfse: bvxn body"))
+    } else if magic == BLOCK_V2 {
+      // The entropy-coded form is the common case, so leaving it out made
+      // `stream_size` refuse most real streams while `decode` read them
+      // happily. Every field needed to skip the block is in its header.
+      let n_raw = cur.u32("lzfse: bvx2 raw length")
+      let v0 = cur.u64("lzfse: bvx2 field 0")
+      let v1 = cur.u64("lzfse: bvx2 field 1")
+      let v2 = cur.u64("lzfse: bvx2 field 2")
+      let header_size = field_of(v2, 0, 32)
+      total = total + n_raw
+      ignore(cur.take(header_size - 32, "lzfse: bvx2 tables"))
+      ignore(cur.take(field_of(v0, 20, 20), "lzfse: bvx2 literals"))
+      ignore(cur.take(field_of(v1, 40, 20), "lzfse: bvx2 lmd"))
+    } else if magic == BLOCK_V1 {
+      // The size is still in the header even though the block cannot be
+      // decoded, so the sum is right and the refusal is about the block's
+      // contents rather than about this function.
+      raise Unsupported(what="lzfse: stream_size for bvx1 blocks")
+    } else {
+      raise Corrupt(
+        what="lzfse: block magic",
+        detail="0x\{hex(magic)} is not a block this format defines",
+      )
     }
-    raise Corrupt(
-      what="lzfse: block magic",
-      detail="0x\{hex(magic)} is not a block this format defines",
-    )
   }
   if !saw_end {
     raise Corrupt(what="lzfse: stream", detail="ended without the bvx$ marker")
   }
   total
-}
-
-///|
-/// Reads a 32-bit value that this function has already consumed.
-///
-/// `stream_size` needs the `bvx-` body length a second time after the shared
-/// read, and re-reading is clearer than duplicating the length accumulation.
-fn read_back(cur : Cursor, n : Int32) -> Int32 raise DecodeError {
-  let at = cur.pos - n
-  if at < 0 {
-    raise OutOfBounds(
-      what="lzfse: length reread",
-      offset=at.to_int64(),
-      size=n.to_int64(),
-      limit=cur.bytes.length().to_int64(),
-    )
-  }
-  let mut v = 0
-  let mut i = 0
-  while i < n {
-    v = v | (cur.bytes.at(at + i).to_int() << (8 * i))
-    i = i + 1
-  }
-  v
 }
 
 ///|

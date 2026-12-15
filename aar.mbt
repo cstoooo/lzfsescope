@@ -216,7 +216,7 @@ pub fn aar_decode(src : Bytes) -> Bytes raise DecodeError {
         detail="the block at \{block.offset} describes \{block.raw} bytes and decoded to \{plain.length()}",
       )
     }
-    out.write_bytes(plain)
+    out.write_bytesview(plain)
     i = i + 1
   }
   out.to_bytes()

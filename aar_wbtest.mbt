@@ -71,6 +71,71 @@ test "aar: the block headers are big-endian, the stream inside is not" {
 }
 
 ///|
+/// The `pbze` header is 28 bytes, and the stream starts exactly there.
+///
+/// This is the one number no other test pins. The other `pbze` cases build the
+/// header by calling `be32` the same number of times the reader reads it, so
+/// changing the constant moves the fixture and the reader together and every
+/// test still passes - which is how a wrong header length survived a full
+/// suite once. Here the payload is placed at a hard-coded 28 and the reader has
+/// to agree.
+test "aar: the pbze header is 28 bytes" {
+  let b : Array[Byte] = []
+  for v in [0x70, 0x62, 0x7A, 0x65] {
+    b.push(v.to_byte())
+  }
+  be32(b, 0) // 4:  version
+  be32(b, 4194304) // 8:  block size
+  be32(b, 0) // 12: reserved
+  be32(b, 4) // 16: raw size
+  be32(b, 0) // 20: reserved
+  be32(b, 16) // 24: compressed size
+  assert_eq(b.length(), 28)
+  stored_stream(b, [0xAA, 0xBB, 0xCC, 0xDD])
+  let src = Bytes::from_array(b)
+  let index = aar_index(src) catch { e => fail(e.to_string()) }
+  // The offset is the assertion that pins the header length: the payload
+  // begins where the header ends, so a reader whose header is 16 bytes long
+  // starts sixteen bytes early and finds the reserved words instead of `bvx2`.
+  assert_eq(index.blocks[0].offset, 28L)
+  assert_eq(index.blocks[0].size, 16L)
+  let payload = aar_decode(src) catch { e => fail(e.to_string()) }
+  assert_eq(payload.length(), 4)
+  assert_eq(payload.at(0).to_int(), 0xAA)
+}
+
+///|
+/// The fields the reader takes from a `pbze` header are the ones at 16 and 24,
+/// not the ones at 4 and 12.
+///
+/// A header where the two positions disagree is the only fixture that can tell
+/// a reader using the right offsets from one using the block-header offsets. In
+/// the block above they happen to agree, because the raw size is four at both
+/// places and the compressed size is sixteen at both.
+///
+/// Here the bytes at 4 and 12 say 999, which is a size no four-byte file can
+/// satisfy, and the reader has to ignore them.
+test "aar: the pbze sizes are read from 16 and 24, not from 4 and 12" {
+  let b : Array[Byte] = []
+  for v in [0x70, 0x62, 0x7A, 0x65] {
+    b.push(v.to_byte())
+  }
+  be32(b, 999) // 4:  would be the raw size if this were a block header
+  be32(b, 4194304) // 8:  block size
+  be32(b, 999) // 12: would be the payload size if this were a block header
+  be32(b, 4) // 16: the real raw size
+  be32(b, 0) // 20: reserved
+  be32(b, 16) // 24: the real compressed size
+  stored_stream(b, [0xAA, 0xBB, 0xCC, 0xDD])
+  let src = Bytes::from_array(b)
+  let index = aar_index(src) catch { e => fail(e.to_string()) }
+  assert_eq(index.blocks[0].raw, 4L)
+  assert_eq(index.blocks[0].size, 16L)
+  let payload = aar_decode(src) catch { e => fail(e.to_string()) }
+  assert_eq(payload.length(), 4)
+}
+
+///|
 /// A block with no marker is stored, and its payload begins right after the
 /// sixteen-byte header.
 ///
@@ -95,6 +160,39 @@ test "aar: a stored block" {
   let payload = aar_decode(src) catch { e => fail(e.to_string()) }
   assert_eq(payload.length(), 8)
   assert_eq(payload.at(0).to_int(), 0x40)
+}
+
+///|
+/// A stored block whose two sizes differ reports them apart.
+///
+/// In the block above the raw size and the payload size are both eight, at
+/// offsets four and twelve, so a reader that took the wrong one still got the
+/// right answer. A block where they differ is the only fixture that can tell
+/// the two apart - and the format does allow it: `raw_size` is what the block
+/// contributes to the archive and `payload_size` is what it occupies, and for a
+/// stored block those are the same only by construction.
+test "aar: a stored block's two sizes are read from their own offsets" {
+  let b : Array[Byte] = []
+  be32(b, 0) // reserved
+  be32(b, 8) // raw size: what this block contributes
+  be32(b, 0) // reserved
+  be32(b, 4) // payload size: what it occupies
+  for i in 0..<4 {
+    b.push((0x61 + i).to_byte())
+  }
+  let src = Bytes::from_array(b)
+  let index = aar_index(src) catch { e => fail(e.to_string()) }
+  assert_eq(index.blocks[0].raw, 8L)
+  assert_eq(index.blocks[0].size, 4L)
+  // The block promises eight bytes and carries four, which `aar_decode` has to
+  // notice rather than return what it found.
+  let r = try {
+    let _ = aar_decode(src)
+    "decoded it anyway"
+  } catch {
+    e => e.to_string()
+  }
+  assert_true(r.contains("describes 8 bytes and decoded to 4"), msg=r)
 }
 
 ///|

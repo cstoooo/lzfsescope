@@ -391,7 +391,20 @@ fn literal_decode(
   }
   let e = table[state]
   let bits = stream.pull(e.k)
-  ((e.delta + bits.to_int()) & 0xFFFF, e.symbol)
+  let next = e.delta + bits.to_int()
+  // The arithmetic should keep the state inside the table: `delta` is built
+  // from the frequency counts so that `delta + bits` lands in
+  // `[0, table.length())`. Masking with `& 0xFFFF` would also "work" here,
+  // because every table is under 65536 states - but it would hide a corrupt
+  // frequency table by wrapping the state back into range and carrying on,
+  // which is exactly the bug that is hardest to find later.
+  if next < 0 || next >= table.length() {
+    raise Corrupt(
+      what="fse: literal state",
+      detail="\{next} is outside a table of \{table.length()}",
+    )
+  }
+  (next, e.symbol)
 }
 
 ///|
@@ -409,7 +422,13 @@ fn value_decode(
   }
   let e = table[state]
   let bits = stream.pull(e.total_bits)
-  let next = (e.delta + (bits >> e.value_bits).to_int()) & 0xFFFF
+  let next = e.delta + (bits >> e.value_bits).to_int()
+  if next < 0 || next >= table.length() {
+    raise Corrupt(
+      what="fse: value state",
+      detail="\{next} is outside a table of \{table.length()}",
+    )
+  }
   let value = e.vbase + (bits & mask_lsb(e.value_bits)).to_int()
   (next, value)
 }

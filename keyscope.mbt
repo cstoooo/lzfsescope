@@ -51,24 +51,31 @@ pub fn DecodeError::to_string(self : DecodeError) -> String {
 }
 
 ///|
-/// Formats an integer as lower-case hex, no prefix.
+/// Formats a 32-bit value as lower-case hex, no prefix.
+///
+/// Unsigned, always. These numbers are block magics, opcodes and bit patterns
+/// read out of a file, and half of them have the top bit set: `bvx2` is
+/// 0x32787662 and `0xFFFFFFFF` is a magic that appears in the specs. Writing
+/// them as signed turns the second into `-1`, which is not a byte pattern
+/// anybody recognises and hides the very thing the message exists to show.
+///
+/// The value arrives as an `Int`, which is 32 bits on wasm and 64 on native, so
+/// the conversion goes through `UInt` rather than through a negation: `-v` on
+/// the most negative `Int` overflows back to itself.
 pub fn hex(v : Int32) -> String {
   let digits : Array[Char] = [
     '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
   ]
   let out = StringBuilder()
-  let mut n = if v < 0 { -v } else { v }
-  if v < 0 {
-    out.write_char('-')
-  }
-  if n == 0 {
+  let mut n = (v.reinterpret_as_uint() & 0xFFFF_FFFFU).to_uint64()
+  if n == 0UL {
     out.write_char('0')
     return out.to_string()
   }
   let rev : Array[Char] = []
-  while n > 0 {
-    rev.push(digits[n % 16])
-    n = n / 16
+  while n > 0UL {
+    rev.push(digits[(n % 16UL).to_int()])
+    n = n / 16UL
   }
   for i in 0..<rev.length() {
     out.write_char(rev[rev.length() - 1 - i])

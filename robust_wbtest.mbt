@@ -1,0 +1,253 @@
+// Malformed input. Every one of these is something a real file can contain:
+// a truncation, a length that lies, a header that claims more than the file
+// holds. What matters is that each is refused with an error rather than read
+// past the end of the buffer or answered with a plausible wrong value.
+
+///|
+/// Appends a little-endian four-byte value.
+fn le32r(b : Array[Byte], v : Int32) -> Unit {
+  let mut i = 0
+  while i < 4 {
+    b.push(((v >> (8 * i)) & 0xFF).to_byte())
+    i = i + 1
+  }
+}
+
+///|
+/// Appends a big-endian four-byte value.
+fn be32r(b : Array[Byte], v : Int32) -> Unit {
+  let mut i = 3
+  while i >= 0 {
+    b.push(((v >> (8 * i)) & 0xFF).to_byte())
+    i = i - 1
+  }
+}
+
+///|
+/// Every truncation of every sample is refused, not answered.
+///
+/// Cutting a stream at each of its own block boundaries would miss the case
+/// that matters, which is a cut inside a block: every field then reads bytes
+/// that belong to something else, and a decoder without bounds checks returns
+/// a short answer or reads past the buffer. Cutting at every byte, on the
+/// smallest fixtures, is the version that leaves nothing out.
+///
+/// The answer is not required to be any particular error. What is required is
+/// that it is an error, and that it takes bounded time: a decoder that looped
+/// on a zero-length field would hang here rather than fail.
+test "reject: every truncation of every sample" {
+  // Five kinds of stream, from the twelve-byte empty one to a 7 kB stream
+  // that is cut into several blocks, so the truncations reach a block header,
+  // a frequency table, a literal payload and a match payload in turn.
+  for name in ["empty", "one", "repeat1k", "lzvn_tail", "text10k", "text200k"] {
+    let full = read("internal/fixtures/\{name}.lzfse")
+    let mut n = 0
+    while n < full.length() {
+      let cut = full[:n].to_owned()
+      // `decode` must either raise or produce exactly what the full stream
+      // produces. A truncated stream that decodes to *something else* is the
+      // failure this is looking for, and it is silent at every other test.
+      let got = Some(decode(cut)) catch { _ => None }
+      if got is Some(bytes) {
+        fail(
+          "\{name}: a stream cut at \{n} of \{full.length()} decoded to \{bytes.length()} bytes instead of failing",
+        )
+      }
+      n = n + 1
+    }
+  }
+}
+
+///|
+/// A `bvx2` block whose header size is smaller than the header itself is
+/// refused.
+///
+/// `header_size` counts from the block magic, so anything below the 32 bytes
+/// already consumed makes `header_size - 32` negative. A decoder that passed
+/// that straight to a slice would read backwards.
+test "reject: a bvx2 header that claims to be shorter than it is" {
+  let b : Array[Byte] = []
+  for v in [0x62, 0x76, 0x78, 0x32] {
+    b.push(v.to_byte()) // 'bvx2'
+  }
+  le32r(b, 1024) // raw length
+  // field 0: no literals and no payloads.
+  le32r(b, 0)
+  le32r(b, 0)
+  // field 1.
+  le32r(b, 0)
+  le32r(b, 0)
+  // field 2: header size 8, which is less than the 32 bytes already read.
+  le32r(b, 8)
+  le32r(b, 0)
+  let r = try {
+    let _ = decode(Bytes::from_array(b))
+    "decoded it anyway"
+  } catch {
+    e => e.to_string()
+  }
+  assert_true(r.contains("header") || r.contains("outside"), msg=r)
+}
+
+///|
+/// A `bvx2` block whose payload lengths run past the end of the file is
+/// refused rather than read.
+///
+/// The three payload lengths are independent claims in the header. Any of them
+/// can exceed what the file holds, and the three are read in order, so the
+/// check has to be on each.
+test "reject: a bvx2 block whose payload runs past the end" {
+  let b : Array[Byte] = []
+  for v in [0x62, 0x76, 0x78, 0x32] {
+    b.push(v.to_byte())
+  }
+  le32r(b, 1024)
+  // A literal payload of a million bytes, which the file does not hold.
+  le32r(b, 1_000_000)
+  le32r(b, 3 << 16) // literal payload in bits 20..40
+  le32r(b, 0)
+  le32r(b, 0)
+  le32r(b, 32) // header size: exactly the 32 bytes already read
+  le32r(b, 0)
+  let r = try {
+    let _ = decode(Bytes::from_array(b))
+    "decoded it anyway"
+  } catch {
+    e => e.to_string()
+  }
+  // Refused, and refused before any payload is read: the error names bits
+  // that are not there, because the frequencies at the top of the block are
+  // the first thing the decoder needs and the file ends before them.
+  assert_true(r.contains("needs") || r.contains("outside"), msg=r)
+}
+
+///|
+/// An LZVN stream that declares more output than it produces is refused.
+///
+/// The declared size is a contract from the block header. A stream that stops
+/// short of it is a stream whose instructions were misread, and returning the
+/// short answer hides that.
+test "reject: lzvn output shorter than declared" {
+  // A single small literal opcode: one byte out, and then end of input.
+  let body : Array[Byte] = [0xE1, 0x41]
+  let r = try {
+    let _ = lzvn_decode(Bytes::from_array(body), 100)
+    "decoded it anyway"
+  } catch {
+    e => e.to_string()
+  }
+  assert_true(r.contains("produced") || r.contains("output"), msg=r)
+}
+
+///|
+/// An LZVN match that reaches back further than the output so far is refused.
+///
+/// This is the error that found the opcode-table bug: a distance of nine
+/// kilobytes from a position three thousand bytes in is not a corrupt file, it
+/// is a decoder that lost its place. Naming the distance and the position is
+/// what made it findable.
+test "reject: an lzvn match before the start of the output" {
+  // A small-distance opcode at the start of the output: `0x60` is
+  // `LLMMMDDD` with L = 1 and D = 0, followed by the low byte of the distance,
+  // here 0xFF, and then the one literal byte the opcode declares. So the match
+  // wants 255 bytes back from a position that is one byte long.
+  let body : Array[Byte] = [0x60, 0xFF, 0x41]
+  let r = try {
+    let _ = lzvn_decode(Bytes::from_array(body), 64)
+    "decoded it anyway"
+  } catch {
+    e => e.to_string()
+  }
+  assert_true(r.contains("255"), msg=r)
+}
+
+///|
+/// A `pbze` block whose payload size is zero is refused.
+///
+/// A zero-length block cannot contribute anything, and accepting it would let
+/// a loop that advances by the payload size stand still.
+test "reject: an aar block with a zero payload" {
+  let b : Array[Byte] = []
+  for v in [0x70, 0x62, 0x7A, 0x65] {
+    b.push(v.to_byte())
+  }
+  be32r(b, 0) // version
+  be32r(b, 4194304) // block size
+  be32r(b, 0)
+  be32r(b, 1024) // claims to produce 1024 bytes
+  be32r(b, 0)
+  be32r(b, 0) // but carries none
+  let r = try {
+    let _ = aar_index(Bytes::from_array(b))
+    "accepted it anyway"
+  } catch {
+    e => e.to_string()
+  }
+  assert_true(r.contains("payload size 0"), msg=r)
+}
+
+///|
+/// An `aar` block whose payload runs past the end of the file is refused.
+///
+/// The size in the header is the only framing the format has, so it is the
+/// only thing that can be wrong; a reader that trusted it would index past the
+/// buffer.
+test "reject: an aar block whose payload runs past the end" {
+  let b : Array[Byte] = []
+  for v in [0x70, 0x62, 0x7A, 0x65] {
+    b.push(v.to_byte())
+  }
+  be32r(b, 0)
+  be32r(b, 4194304)
+  be32r(b, 0)
+  be32r(b, 1_000_000) // claims a megabyte
+  be32r(b, 0)
+  be32r(b, 1_000_000)
+  for i in 0..<8 {
+    b.push(i.to_byte())
+  }
+  let r = try {
+    let _ = aar_index(Bytes::from_array(b))
+    "accepted it anyway"
+  } catch {
+    e => e.to_string()
+  }
+  assert_true(r.contains("999") || r.contains("left in the file"), msg=r)
+}
+
+///|
+/// An `aar` file whose blocks do not account for the whole file is refused
+/// rather than decoding the prefix.
+///
+/// Walking block by block can land anywhere if a header is wrong. When it
+/// lands short of the end, the file is not what its headers say, and decoding
+/// what came before would return a payload with the tail missing.
+test "reject: an aar file whose blocks stop before the end" {
+  let b : Array[Byte] = []
+  for v in [0x70, 0x62, 0x7A, 0x65] {
+    b.push(v.to_byte())
+  }
+  be32r(b, 0)
+  be32r(b, 4194304)
+  be32r(b, 0)
+  be32r(b, 8) // produces 8
+  be32r(b, 0)
+  be32r(b, 8) // carries 8
+  for i in 0..<8 {
+    b.push((0x41 + i).to_byte())
+  }
+  // Four bytes that are not a block header follow.
+  for _ in 0..<4 {
+    b.push(0xFF)
+  }
+  let r = try {
+    let _ = aar_index(Bytes::from_array(b))
+    "accepted it anyway"
+  } catch {
+    e => e.to_string()
+  }
+  assert_true(
+    r.contains("outside") || r.contains("outside the readable"),
+    msg=r,
+  )
+}
