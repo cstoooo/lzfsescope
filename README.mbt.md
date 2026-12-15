@@ -93,7 +93,22 @@ where it stopped making sense.
 
 ## How it is checked
 
-Five kinds of check, and each one has caught something the others did not.
+Forty-seven tests, and six kinds of check behind them. Each kind has caught
+something the others did not.
+
+**Malformed input, refused.** Every truncation of five streams — a couple of
+thousand prefixes in all — must raise rather than return a short answer, and so
+must a block whose size lies, an opcode the format leaves undefined, a state
+that falls outside its table, and a `.aar` whose headers stop short of the end
+of the file. These are the tests that fail when a decoder reads past a buffer,
+and they are the ones a fixture cannot provide, because Apple's encoder does
+not write malformed files.
+
+**Mutation.** Nineteen one-line changes to the decoder — a distance read from
+the wrong offset, a table index off by one, a mask over the wrong end — with
+the suite run after each. Seventeen were caught. The two that were not were
+genuinely equivalent, and both were replaced with an explicit check rather
+than left as a mask that happens to be the identity.
 
 **Generated samples, byte for byte.** Nine inputs, from empty to 200 kB, are
 compressed by Apple's own encoder, decoded here, and compared with the bytes
@@ -108,11 +123,14 @@ blocks come out of real asset catalogs, and both found a bug no sample could:
 one because a mask was too wide, one because the opcode dispatch was built from
 bit tests instead of from the format's own table.
 
-**The opcode table, against the reference's.** The dispatch table in
+**The opcode table and every instruction class.** The dispatch table in
 `lzvn_decode_base.c` is 256 entries and does not divide along any of its own bit
 fields. `lzvn_wbtest.mbt` compares this implementation's table against a
 separate transcription of the reference's, one character per opcode, so that a
-mistake has to be made twice in two notations to survive.
+mistake has to be made twice in two notations to survive. `lzvn_ops_wbtest.mbt`
+then decodes one instance of each of the nine instruction classes, because a
+class can be dispatched to the right label and still read its length or its
+distance from the wrong bits.
 
 **A whole machine.** LZFSE streams are not files; they are payloads inside
 other files. `tools/sweep` scans every asset catalog on a Mac for the block

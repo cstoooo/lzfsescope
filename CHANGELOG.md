@@ -29,6 +29,24 @@ LZFSE stream, and reports the fourth rather than misreading it.
 - A command line, and a sweep tool that finds every stream in a file and
   decodes it.
 
+### Fixed after the first release candidate
+
+Four defects the original eleven tests passed over, found by writing the tests
+for them:
+
+- `stream_size` refused `bvx2` blocks — the commonest kind — while `decode`
+  read them. Fixed.
+- `hex` wrote `0xFFFFFFFF` as `-1`. Half the magics in these formats have the
+  top bit set, so every error message that shows a byte pattern showed a
+  number nobody recognises instead. Now unsigned, always.
+- `literal_decode` and `value_decode` wrapped the next state with `& 0xFFFF`.
+  With a correct table that is the identity, so no test could tell; with a
+  corrupt one it would carry on with the wrong state. Both now check the bound
+  and raise.
+- Two tests had fixtures where a wrong offset and the right one gave the same
+  answer, so they could not fail. Both replaced with fixtures where the two
+  differ.
+
 ### Notes on four bugs worth recording
 
 **The opcode table is a table.** The LZVN instruction set does not divide along
