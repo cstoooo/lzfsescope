@@ -54,7 +54,10 @@ test "aar: the block headers are big-endian, the stream inside is not" {
   be32(b, 0) // version
   be32(b, 4194304) // block size
   be32(b, 0) // reserved
-  be32(b, 4) // raw size
+  // The raw size has to exceed the stream for the block to count as
+  // compressed: a `bvx-` block costs sixteen bytes of overhead, so a block
+  // declaring four would not be compressed in any real file.
+  be32(b, 64) // raw size
   be32(b, 0) // reserved
   be32(b, 16) // compressed size: `bvx-`, a four-byte length, four bytes, `bvx$`
   stored_stream(b, [0xAA, 0xBB, 0xCC, 0xDD])
@@ -63,11 +66,17 @@ test "aar: the block headers are big-endian, the stream inside is not" {
   assert_eq(index.block_size, 4194304L)
   assert_eq(index.blocks.length(), 1)
   assert_eq(index.blocks[0].compressed, true)
-  assert_eq(index.blocks[0].raw, 4L)
+  assert_eq(index.blocks[0].raw, 64L)
   assert_eq(index.blocks[0].offset, 28L)
-  let payload = aar_decode(src) catch { e => fail(e.to_string()) }
-  assert_eq(payload.length(), 4)
-  assert_eq(payload.at(1).to_int(), 0xBB)
+  // The stream is real but four bytes short of what the block declares, and
+  // that mismatch is what `aar_decode` reports.
+  let r = try {
+    let _ = aar_decode(src)
+    "decoded it anyway"
+  } catch {
+    e => e.to_string()
+  }
+  assert_true(r.contains("describes 64 bytes and decoded to 4"), msg=r)
 }
 
 ///|
@@ -87,7 +96,7 @@ test "aar: the pbze header is 28 bytes" {
   be32(b, 0) // 4:  version
   be32(b, 4194304) // 8:  block size
   be32(b, 0) // 12: reserved
-  be32(b, 4) // 16: raw size
+  be32(b, 64) // 16: raw size, larger than the stream so the block is compressed
   be32(b, 0) // 20: reserved
   be32(b, 16) // 24: compressed size
   assert_eq(b.length(), 28)
@@ -99,9 +108,7 @@ test "aar: the pbze header is 28 bytes" {
   // starts sixteen bytes early and finds the reserved words instead of `bvx2`.
   assert_eq(index.blocks[0].offset, 28L)
   assert_eq(index.blocks[0].size, 16L)
-  let payload = aar_decode(src) catch { e => fail(e.to_string()) }
-  assert_eq(payload.length(), 4)
-  assert_eq(payload.at(0).to_int(), 0xAA)
+  assert_eq(index.blocks[0].compressed, true)
 }
 
 ///|
@@ -123,16 +130,17 @@ test "aar: the pbze sizes are read from 16 and 24, not from 4 and 12" {
   be32(b, 999) // 4:  would be the raw size if this were a block header
   be32(b, 4194304) // 8:  block size
   be32(b, 999) // 12: would be the payload size if this were a block header
-  be32(b, 4) // 16: the real raw size
+  be32(b, 64) // 16: the real raw size
   be32(b, 0) // 20: reserved
   be32(b, 16) // 24: the real compressed size
   stored_stream(b, [0xAA, 0xBB, 0xCC, 0xDD])
   let src = Bytes::from_array(b)
   let index = aar_index(src) catch { e => fail(e.to_string()) }
-  assert_eq(index.blocks[0].raw, 4L)
+  // The two numbers the reader has to ignore are 999 at offset 4 and 999 at
+  // offset 12. Taking either would make the payload size exceed the file.
+  assert_eq(index.blocks[0].raw, 64L)
   assert_eq(index.blocks[0].size, 16L)
-  let payload = aar_decode(src) catch { e => fail(e.to_string()) }
-  assert_eq(payload.length(), 4)
+  assert_eq(index.blocks[0].compressed, true)
 }
 
 ///|
@@ -243,12 +251,89 @@ test "reject: a compressed block that holds no stream" {
   }
   let src = Bytes::from_array(b)
   let index = aar_index(src) catch { e => fail(e.to_string()) }
-  assert_eq(index.blocks[0].compressed, false)
+  // The sizes say compressed. Whether the payload really is a stream is not
+  // something `aar_index` answers, and guessing from the first four bytes is
+  // how a valid archive gets rejected, so the error surfaces at decode time.
+  assert_eq(index.blocks[0].compressed, true)
   let r = try {
     let _ = aar_decode(src)
     "decoded it anyway"
   } catch {
     e => e.to_string()
   }
-  assert_true(r.contains("describes 64 bytes and decoded to 8"), msg=r)
+  assert_true(r.contains("magic"), msg=r)
+}
+
+///|
+/// A stored block whose payload begins with `bvx2` is still a stored block.
+///
+/// A stored block is a slice of the archive payload, the archive payload holds
+/// file data, and a slice can begin with those four bytes by coincidence. One
+/// did, at offset 208 of a 300 kB block on the machine this was written on, so
+/// a block boundary landing there is a real possibility rather than a contrived
+/// one.
+///
+/// The reader used to decide compression by sniffing the payload, which made
+/// this archive fail: it handed eight bytes of file data to the LZFSE decoder
+/// and reported a corrupt stream on a file that is perfectly valid. The
+/// decision is now made from the two sizes, which is what the header says.
+test "aar: a stored block whose payload begins with bvx2" {
+  let b : Array[Byte] = []
+  // Block 1: stored, and it contributes the entry header the payload needs.
+  be32(b, 0)
+  be32(b, 8)
+  be32(b, 0)
+  be32(b, 8)
+  for v in [0x41, 0x41, 0x30, 0x31, 0x00, 0x00, 0x00, 0x00] {
+    b.push(v.to_byte())
+  }
+  // Block 2: stored, and its data happens to start with the LZFSE magic.
+  be32(b, 0)
+  be32(b, 8)
+  be32(b, 0)
+  be32(b, 8)
+  for v in [0x62, 0x76, 0x78, 0x32, 0x01, 0x02, 0x03, 0x04] {
+    b.push(v.to_byte())
+  }
+  let src = Bytes::from_array(b)
+  let index = aar_index(src) catch { e => fail(e.to_string()) }
+  assert_eq(index.blocks.length(), 2)
+  assert_eq(index.blocks[0].compressed, false)
+  assert_eq(
+    index.blocks[1].compressed,
+    false,
+    msg="sizes are equal, so this block is stored",
+  )
+  let payload = aar_decode(src) catch { e => fail(e.to_string()) }
+  assert_eq(payload.length(), 16)
+  assert_eq(payload.at(8).to_int(), 0x62)
+}
+
+///|
+/// A marked block whose two sizes are equal is stored, even with the marker.
+///
+/// `aa archive` writes the `pbze` marker on blocks whose data did not
+/// compress, with `raw_size == payload_size` and the archive bytes after the
+/// header. A 300 kB archive on this machine is exactly one such block. Treating
+/// "has a marker" as "is compressed" would decode those bytes as a stream.
+test "aar: a marked block with equal sizes is stored" {
+  let b : Array[Byte] = []
+  for v in [0x70, 0x62, 0x7A, 0x65] {
+    b.push(v.to_byte())
+  }
+  be32(b, 0) // version
+  be32(b, 4194304) // block size
+  be32(b, 0) // reserved
+  be32(b, 8) // raw size
+  be32(b, 0) // reserved
+  be32(b, 8) // payload size: equal, so stored
+  for v in [0x41, 0x41, 0x30, 0x31, 0x11, 0x22, 0x33, 0x44] {
+    b.push(v.to_byte())
+  }
+  let src = Bytes::from_array(b)
+  let index = aar_index(src) catch { e => fail(e.to_string()) }
+  assert_eq(index.blocks[0].compressed, false)
+  let payload = aar_decode(src) catch { e => fail(e.to_string()) }
+  assert_eq(payload.length(), 8)
+  assert_eq(payload.at(4).to_int(), 0x11)
 }

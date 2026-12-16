@@ -170,7 +170,27 @@ pub fn aar_index(src : Bytes) -> AarIndex raise DecodeError {
     if marked && block_size == 0L {
       block_size = read_u32_be(src, pos + 8).to_int64()
     }
-    let compressed = starts_stream(src, payload_at)
+    // A block is compressed when it carries the `pbze` marker *and* the payload
+    // is smaller than what it produces. Both halves are needed, and neither is
+    // guessable from the other.
+    //
+    // The marker alone is not enough: `aa archive` writes it on blocks whose
+    // data did not compress, with the two sizes equal and the archive bytes
+    // stored as they are. A 300 kB archive on this machine is exactly one such
+    // block, marker and all.
+    //
+    // The sizes alone are not enough either, in the other direction: whether
+    // `size < raw` says anything depends on knowing the block was offered to
+    // the compressor at all. Two sizes that are equal mean stored; two that
+    // are not, on a block with a marker, mean the stream is there.
+    //
+    // What must *not* be used is the payload's first four bytes. A stored block
+    // is a slice of the archive payload, the archive payload contains file
+    // data, and a slice can begin with `bvx2` by coincidence - one did, at
+    // offset 208 of the 300 kB block above. A block boundary landing there
+    // would hand arbitrary bytes to the LZFSE decoder and fail the whole
+    // archive, on a file that is perfectly valid.
+    let compressed = marked && size < raw
     blocks.push(AarBlock::{
       offset: payload_at.to_int64(),
       size,

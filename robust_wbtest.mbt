@@ -86,7 +86,9 @@ test "reject: a bvx2 header that claims to be shorter than it is" {
   } catch {
     e => e.to_string()
   }
-  assert_true(r.contains("header") || r.contains("outside"), msg=r)
+  // The exact message, not "some error mentioning header": a decoder that
+  // refused this for an unrelated reason would pass a looser assertion.
+  assert_true(r.contains("which cannot hold its own fields"), msg=r)
 }
 
 ///|
@@ -115,10 +117,12 @@ test "reject: a bvx2 block whose payload runs past the end" {
   } catch {
     e => e.to_string()
   }
-  // Refused, and refused before any payload is read: the error names bits
-  // that are not there, because the frequencies at the top of the block are
-  // the first thing the decoder needs and the file ends before them.
-  assert_true(r.contains("needs") || r.contains("outside"), msg=r)
+  // Refused while reading the frequency table, which is the first thing the
+  // block needs: the header claims a payload the file does not hold, and the
+  // decoder runs out of bits before it can even finish the table. That is the
+  // right refusal for this input, and naming it exactly means a decoder that
+  // later read the payload first would fail this test rather than pass it.
+  assert_true(r.contains("frequency code: needs"), msg=r)
 }
 
 ///|
@@ -136,7 +140,7 @@ test "reject: lzvn output shorter than declared" {
   } catch {
     e => e.to_string()
   }
-  assert_true(r.contains("produced") || r.contains("output"), msg=r)
+  assert_true(r.contains("produced 1 bytes, the block declares 100"), msg=r)
 }
 
 ///|
@@ -158,7 +162,10 @@ test "reject: an lzvn match before the start of the output" {
   } catch {
     e => e.to_string()
   }
-  assert_true(r.contains("255"), msg=r)
+  assert_true(
+    r.contains("255 bytes back from position 1, which is shorter than that"),
+    msg=r,
+  )
 }
 
 ///|
@@ -212,7 +219,10 @@ test "reject: an aar block whose payload runs past the end" {
   } catch {
     e => e.to_string()
   }
-  assert_true(r.contains("999") || r.contains("left in the file"), msg=r)
+  assert_true(
+    r.contains("a payload of 1000000 bytes, 8 left in the file"),
+    msg=r,
+  )
 }
 
 ///|
