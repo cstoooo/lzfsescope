@@ -96,7 +96,14 @@ fn Cursor::take(
   n : Int32,
   what : String,
 ) -> Bytes raise DecodeError {
-  if n < 0 || self.pos + n > self.bytes.length() {
+  // The comparison is in `Int64`, not in `Int32`. `self.pos + n` with an `n`
+  // read out of a file wraps: a block header claiming 0x7FFFFFFF bytes, read
+  // 140 bytes into the stream, sums to a negative `Int32`, and a negative sum
+  // is not greater than the buffer length - so the check passed and the slice
+  // below was taken from a range that does not exist. The file was 168 bytes
+  // and the block claimed two gigabytes.
+  let end = self.pos.to_int64() + n.to_int64()
+  if n < 0 || end > self.bytes.length().to_int64() {
     raise OutOfBounds(
       what~,
       offset=self.pos.to_int64(),
@@ -104,8 +111,8 @@ fn Cursor::take(
       limit=self.bytes.length().to_int64(),
     )
   }
-  let slice = self.bytes[self.pos:self.pos + n].to_owned()
-  self.pos = self.pos + n
+  let slice = self.bytes[self.pos:end.to_int()].to_owned()
+  self.pos = end.to_int()
   slice
 }
 

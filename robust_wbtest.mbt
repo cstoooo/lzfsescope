@@ -261,3 +261,50 @@ test "reject: an aar file whose blocks stop before the end" {
     msg=r,
   )
 }
+
+///|
+/// A block header claiming a two-gigabyte table is refused, not read.
+///
+/// `Cursor::take` compared `self.pos + n` against the buffer length, in
+/// `Int32`. A `header_size` of `0x7FFFFFFF`, read 140 bytes into a 168-byte
+/// stream, sums to a negative number - and a negative sum is not greater than
+/// the length, so the check passed and the slice was taken from a range that
+/// does not exist. The error that came out blamed the frequency code, which is
+/// three functions away from the actual problem.
+///
+/// The comparison is in `Int64` now. This is the input that found it: the
+/// block claims two gigabytes, the file is 168 bytes, and the only acceptable
+/// answer is that the range is outside the file.
+test "reject: a bvx2 table size that overflows Int32" {
+  let b : Array[Byte] = []
+  // A 128-byte raw block first, so the cursor is past the point where the
+  // sum wraps.
+  for v in [0x62, 0x76, 0x78, 0x2D] {
+    b.push(v.to_byte())
+  }
+  le32r(b, 128)
+  for _ in 0..<128 {
+    b.push(0)
+  }
+  for v in [0x62, 0x76, 0x78, 0x32] {
+    b.push(v.to_byte())
+  }
+  le32r(b, 1024) // raw length
+  le32r(b, 0) // field 0 low
+  le32r(b, 0) // field 0 high
+  le32r(b, 0) // field 1 low
+  le32r(b, 0) // field 1 high
+  le32r(b, 0x7FFFFFFF) // field 2 low: header_size = 2147483647
+  le32r(b, 0) // field 2 high
+  let src = Bytes::from_array(b)
+  let r = try {
+    let _ = decode(src)
+    "decoded it anyway"
+  } catch {
+    e => e.to_string()
+  }
+  assert_true(r.contains("outside the readable range"), msg=r)
+  // And the message has to be about the tables, not about some downstream
+  // consequence of an empty read.
+  assert_true(r.contains("frequency tables"), msg=r)
+}
