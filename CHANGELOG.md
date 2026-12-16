@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.2
+
+### Fixed
+
+- **A block header claiming a two-gigabyte table was read past the end of the
+  file.** `Cursor::take` compared `self.pos + n` against the buffer length in
+  `Int32`. A `bvx2` header claiming `0x7FFFFFFF` bytes, read 140 bytes into a
+  168-byte stream, sums to a negative number; a negative sum is not greater
+  than the length, so the check passed. The error that surfaced blamed the
+  frequency code, three functions away from the actual problem.
+
+  The comparison is in `Int64` now, and the regression test asserts the
+  message names the range rather than a downstream symptom.
+
 ## 0.1.1
 
 ### Fixed
