@@ -59,18 +59,24 @@ test "lzvn: large literal" {
 }
 
 ///|
-/// Small match: `1111MMMM`, at the previous distance.
+/// Small match: `1111MMMM`, at whatever distance is in effect.
 ///
-/// A match with no literal before it and no distance of its own, which is why
-/// it is only meaningful after another opcode has set the distance. The
-/// distance-1 run is the case that proves the copy is byte at a time and reads
-/// its own output.
-test "lzvn: small match repeats the previous byte" {
-  // A one-byte literal, then `0xF5`: five bytes at the distance the small
-  // literal left behind. `sml_l` does not set a distance, so this stream is
-  // malformed on its own and must be refused.
+/// A match with no literal and no distance field of its own. Before any
+/// distance-carrying opcode it has no distance to use, and that is an error
+/// rather than a match at zero or at one - `copy_match` is what catches it,
+/// because the running distance starts at zero. The successful form of this
+/// opcode is the `distance one` test below, which sets a distance first.
+test "lzvn: small match before any distance is refused" {
+  // A one-byte literal, then `0xF5`: five bytes at whatever distance the
+  // previous opcode left. `sml_l` does not set one, so there is nothing to
+  // reuse and the stream is malformed.
   let r = try_lzvn(bytes_of([0xE1, 0x41, 0xF5]), 6)
-  assert_true(r.contains("error"), msg=r)
+  // The whole message, so a decoder that refused this for the wrong reason -
+  // a bad opcode, a truncated input - would not pass.
+  assert_true(
+    r.contains("lzvn: match distance: value 0 is out of range"),
+    msg=r,
+  )
 }
 
 ///|

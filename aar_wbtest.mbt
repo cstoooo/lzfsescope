@@ -76,7 +76,9 @@ test "aar: the block headers are big-endian, the stream inside is not" {
   } catch {
     e => e.to_string()
   }
-  assert_true(r.contains("describes 64 bytes and decoded to 4"), msg=r)
+  assert_eq(
+    r, "aar: block: the block at 28 describes 64 bytes and decoded to 4",
+  )
 }
 
 ///|
@@ -117,11 +119,12 @@ test "aar: the pbze header is 28 bytes" {
 ///
 /// A header where the two positions disagree is the only fixture that can tell
 /// a reader using the right offsets from one using the block-header offsets. In
-/// the block above they happen to agree, because the raw size is four at both
-/// places and the compressed size is sixteen at both.
+/// the block above they happen to agree, because the raw size is 64 at both
+/// places and the compressed size is 16 at both - the same numbers, written into
+/// the block-header offsets as well as the marked ones.
 ///
-/// Here the bytes at 4 and 12 say 999, which is a size no four-byte file can
-/// satisfy, and the reader has to ignore them.
+/// Here the bytes at 4 and 12 say 999, which is a size no twenty-eight-byte file
+/// can satisfy, and the reader has to ignore them.
 test "aar: the pbze sizes are read from 16 and 24, not from 4 and 12" {
   let b : Array[Byte] = []
   for v in [0x70, 0x62, 0x7A, 0x65] {
@@ -200,7 +203,7 @@ test "aar: a stored block's two sizes are read from their own offsets" {
   } catch {
     e => e.to_string()
   }
-  assert_true(r.contains("describes 8 bytes and decoded to 4"), msg=r)
+  assert_eq(r, "aar: block: the block at 16 describes 8 bytes and decoded to 4")
 }
 
 ///|
@@ -261,7 +264,11 @@ test "reject: a compressed block that holds no stream" {
   } catch {
     e => e.to_string()
   }
-  assert_true(r.contains("magic"), msg=r)
+  // The whole message, so this test says the eight bytes of `0x90`-`0x97` were
+  // handed to the LZFSE layer and refused there by their first four: 90, 91,
+  // 92, 93 read little-endian is 0x93929190. `contains("magic")` would also
+  // pass if `aar_index` had decided this was not a stream at all.
+  assert_eq(r, "not an LZFSE, LZVN or Apple Archive stream: magic 0x93929190")
 }
 
 ///|

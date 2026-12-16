@@ -83,8 +83,12 @@ test "reject: a file that does not begin with a block magic" {
   } catch {
     e => e.to_string()
   }
-  assert_true(r.contains("magic"), msg=r)
-  assert_true(r.contains("0x"), msg=r)
+  // The whole message. `contains("magic")` and `contains("0x")` were two
+  // assertions that together still passed for any error that mentioned either
+  // word, and the value in particular was unchecked: every string here begins
+  // `not `, so the magic is `0x20746f6e` and a decoder that read the bytes
+  // big-endian would say `0x6e6f7420`. Only the full text pins that down.
+  assert_eq(r, "not an LZFSE, LZVN or Apple Archive stream: magic 0x20746f6e")
 }
 
 ///|
@@ -99,7 +103,9 @@ test "reject: an empty stream" {
   } catch {
     e => e.to_string()
   }
-  assert_true(r.contains("outside"), msg=r)
+  assert_eq(
+    r, "lzfse: stream: [0, 0 + 4) is outside the readable range ending at 0",
+  )
 }
 
 ///|
@@ -133,7 +139,11 @@ test "reject: an undefined block magic" {
   } catch {
     e => e.to_string()
   }
-  assert_true(r.contains("40787662"), msg=r)
+  // Little-endian, so `bvx@` is 0x40787662 and not 0x62767840. The four bytes
+  // are chosen to be asymmetric for exactly that reason.
+  assert_eq(
+    r, "lzfse: block magic: 0x40787662 is not a block this format defines",
+  )
 }
 
 ///|
@@ -149,7 +159,12 @@ test "reject: a bvx1 block is unsupported, not corrupt" {
   } catch {
     e => e.to_string()
   }
-  assert_true(r.contains("unsupported"), msg=r)
+  // The variant, the word `unsupported`, and the block kind - all three, so
+  // that a decoder which started raising `Corrupt` for `bvx1` would fail here
+  // rather than pass on the shared word.
+  assert_eq(
+    r, "unsupported: lzfse: bvx1 blocks (uncompressed frequency tables)",
+  )
 }
 
 ///|
@@ -158,24 +173,34 @@ test "reject: a bvx1 block is unsupported, not corrupt" {
 /// The variants carry structured detail rather than a message, which is the
 /// point only if the detail survives to the string a caller prints.
 test "errors: each variant renders its detail" {
-  let bad_magic = BadMagic(magic=0x2D787662)
-  assert_true(
-    bad_magic.to_string().contains("2d787662"),
-    msg=bad_magic.to_string(),
+  // Every one of these is the whole string. `contains` was the wrong tool:
+  // `contains("12")` on a bounds error passes whether the size or the limit
+  // was rendered, `contains("20")` on an overflow passes for a limit of 2016,
+  // and a bare digit matches the offset as readily as the field it was meant
+  // to name. What the variants are for is that the detail survives intact, and
+  // that is only asserted by comparing all of it.
+  assert_eq(
+    BadMagic(magic=0x2D787662).to_string(),
+    "not an LZFSE, LZVN or Apple Archive stream: magic 0x2d787662",
   )
-  let bounds = OutOfBounds(what="aar: header", offset=0L, size=12L, limit=4L)
-  let text = bounds.to_string()
-  assert_true(text.contains("aar: header"), msg=text)
-  assert_true(text.contains("12"), msg=text)
-  let corrupt = Corrupt(what="lzvn: opcode", detail="0x70 at byte 0")
-  assert_true(corrupt.to_string().contains("0x70"), msg=corrupt.to_string())
-  let unsupported = Unsupported(what="lzfse: bvx1 blocks")
-  assert_true(
-    unsupported.to_string().contains("bvx1"),
-    msg=unsupported.to_string(),
+  assert_eq(
+    OutOfBounds(what="aar: header", offset=0L, size=12L, limit=4L).to_string(),
+    "aar: header: [0, 0 + 12) is outside the readable range ending at 4",
   )
-  let bad_value = BadValue(field="fse: literal state", value=-1L)
-  assert_true(bad_value.to_string().contains("-1"), msg=bad_value.to_string())
-  let overflow = OutputOverflow(written=20L, limit=16L)
-  assert_true(overflow.to_string().contains("20"), msg=overflow.to_string())
+  assert_eq(
+    Corrupt(what="lzvn: opcode", detail="0x70 at byte 0").to_string(),
+    "lzvn: opcode: 0x70 at byte 0",
+  )
+  assert_eq(
+    Unsupported(what="lzfse: bvx1 blocks").to_string(),
+    "unsupported: lzfse: bvx1 blocks",
+  )
+  assert_eq(
+    BadValue(field="fse: literal state", value=-1L).to_string(),
+    "fse: literal state: value -1 is out of range",
+  )
+  assert_eq(
+    OutputOverflow(written=20L, limit=16L).to_string(),
+    "output: 20 bytes written against a limit of 16",
+  )
 }

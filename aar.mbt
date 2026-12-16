@@ -54,11 +54,11 @@
 ///|
 /// The four bytes a compressed block's stream is introduced by, read
 /// big-endian the way the rest of the block header is: 'p','b','z','e'.
-const AAR_MAGIC_PBZE : Int32 = 0x70627A65
+const AAR_MAGIC_PBZE : Int64 = 0x70627A65L
 
 ///|
 /// The four bytes an archive entry header begins with: 'A','A','0','1'.
-const AAR_ENTRY_PREFIX : Int32 = 0x41413031
+const AAR_ENTRY_PREFIX : Int64 = 0x41413031L
 
 ///|
 /// What a block's header occupies.
@@ -142,14 +142,14 @@ pub fn aar_index(src : Bytes) -> AarIndex raise DecodeError {
       )
     }
     let raw = if marked {
-      read_u32_be(src, pos + 16).to_int64()
+      read_u32_be(src, pos + 16)
     } else {
-      read_u32_be(src, pos + 4).to_int64()
+      read_u32_be(src, pos + 4)
     }
     let size = if marked {
-      read_u32_be(src, pos + 24).to_int64()
+      read_u32_be(src, pos + 24)
     } else {
-      read_u32_be(src, pos + 12).to_int64()
+      read_u32_be(src, pos + 12)
     }
     // A stream can be larger than what it decodes to - four bytes of input
     // cost a `bvx-` block, a length and an end marker - so the two sizes are
@@ -168,7 +168,7 @@ pub fn aar_index(src : Bytes) -> AarIndex raise DecodeError {
       )
     }
     if marked && block_size == 0L {
-      block_size = read_u32_be(src, pos + 8).to_int64()
+      block_size = read_u32_be(src, pos + 8)
     }
     // A block is compressed when it carries the `pbze` marker *and* the payload
     // is smaller than what it produces. Both halves are needed, and neither is
@@ -274,7 +274,7 @@ pub fn is_apple_archive(src : Bytes) -> Bool {
   }
   // A stored block: the payload size has to be inside the file.
   let size = read_u32_be(src, 12)
-  size > 0 && size <= src.length() - AAR_BLOCK_HEADER_SIZE
+  size > 0L && size <= (src.length() - AAR_BLOCK_HEADER_SIZE).to_int64()
 }
 
 ///|
@@ -330,18 +330,27 @@ fn starts_stream(src : Bytes, at : Int32) -> Bool {
 }
 
 ///|
-/// Reads a big-endian 32-bit value.
+/// Reads a big-endian 32-bit value, unsigned.
 ///
 /// Big-endian, unlike every other integer in this library. The block headers
 /// are the only part of these formats Apple wrote the other way round, and a
 /// reader that assumes otherwise gets a block size in the tens of terabytes
 /// rather than an error.
-fn read_u32_be(src : Bytes, at : Int32) -> Int32 {
-  let mut v = 0
+///
+/// `Int64` and not `Int32`, because every field here is an unsigned 32-bit
+/// size: a payload of `0xFFFFFFFF` bytes is a legal thing for a header to
+/// claim and an illegal thing for a file to contain. Accumulating in `Int32`
+/// makes that field `-1`, and `-1` passes both checks that follow - it is not
+/// zero, and it is not larger than the bytes remaining - so the walk below
+/// steps *backwards* by one and loops forever. It did, on a forty-byte file,
+/// until the allocator ran out. Reading unsigned turns the same field into
+/// 4294967295 and the existing "payload runs past the end" check catches it.
+fn read_u32_be(src : Bytes, at : Int32) -> Int64 {
+  let mut v : Int64 = 0L
   let mut i = 0
   while i < 4 {
-    v = (v << 8) | src.at(at + i).to_int()
+    v = (v << 8) | src.at(at + i).to_int().to_int64()
     i = i + 1
   }
-  v & 0xFFFF_FFFF
+  v
 }

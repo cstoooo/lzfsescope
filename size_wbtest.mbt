@@ -33,16 +33,20 @@ test "lzfse: stream_size agrees with decode on every sample" {
 }
 
 ///|
-/// `stream_size` sums the declared lengths without reading the bodies.
+/// `stream_size` reads the declared lengths and skips the bodies.
 ///
 /// The point of the function is the caller who wants to know whether a
 /// gigabyte will fit before allocating for it, so the answer has to come from
-/// the headers alone. Here the body is truncated - the block claims 1 GiB and
-/// carries sixteen bytes - and the correct answer is still the sum of the
-/// lengths, because that is what it promised to read.
+/// the headers rather than from decoding, and it must not touch the payload:
+/// here the block claims a gigabyte and carries sixteen bytes, and a version
+/// that decoded to count would grind through whatever it could find before
+/// producing a number that is not the one the header declared.
 ///
-/// A version that decoded the stream to count it would fail on this input; a
-/// version that read past the end of the file while skipping would fail too.
+/// What it must *not* do is skip blindly past the end of the buffer. A
+/// declared length is a claim about a file this function has in hand, and a
+/// caller told "one gigabyte" would allocate for a block that is not there. So
+/// the answer for a claim the file cannot support is a refusal, and the
+/// refusal names the body it could not reach.
 test "lzfse: stream_size reads lengths, not bodies" {
   let b : Array[Byte] = []
   for v in [0x62, 0x76, 0x78, 0x2D] {
@@ -64,5 +68,10 @@ test "lzfse: stream_size reads lengths, not bodies" {
   } catch {
     e => e.to_string()
   }
-  assert_true(r.contains("bvx- body"), msg=r)
+  // The field it failed on, the offset, and how far the claim reached. The
+  // magic is four bytes, the length is four, so the body starts at 8 and the
+  // claim is the 0x40000000 in the header - not the sixteen bytes present.
+  assert_eq(
+    r, "lzfse: bvx- body: [8, 8 + 1073741824) is outside the readable range ending at 24",
+  )
 }

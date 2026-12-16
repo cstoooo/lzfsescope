@@ -256,10 +256,90 @@ test "reject: an aar file whose blocks stop before the end" {
   } catch {
     e => e.to_string()
   }
+  // Four bytes left where sixteen are needed, and the header is what noticed.
+  // The earlier version of this assertion was `contains("outside") ||
+  // contains("outside the readable")`, where the second term is a substring of
+  // the first and so the `/` was decoration. Naming the whole message is the
+  // version that fails when the decoder starts refusing this input for some
+  // other reason.
   assert_true(
-    r.contains("outside") || r.contains("outside the readable"),
+    r.contains(
+      "aar: block header: [36, 36 + 16) is outside the readable range ending at 40",
+    ),
     msg=r,
   )
+}
+
+///|
+/// A block header whose payload size has the top bit set is refused, not
+/// walked backwards.
+///
+/// Every size field is an unsigned 32-bit number and none of them is bounded by
+/// the file. Reading one into an `Int32` makes `0xFFFFFFF0` equal to
+/// `-16` - and `-16` passes both checks that guard the walk: it is not zero, so
+/// the empty-payload test misses it, and it is not greater than the bytes
+/// remaining, so the overrun test misses it too. `pos` then advances by a
+/// negative amount and lands behind where it started.
+///
+/// On a forty-byte file that is an infinite loop. It does not raise, it does
+/// not return, it allocates a block descriptor each time round until the wasm
+/// heap is gone. This is the input that found it, and the answer has to be the
+/// overrun error rather than an empty index or a hang.
+test "reject: an aar payload size with the top bit set" {
+  let b : Array[Byte] = []
+  for v in [0x70, 0x62, 0x7A, 0x65] {
+    b.push(v.to_byte())
+  }
+  be32r(b, 0)
+  be32r(b, 4194304)
+  be32r(b, 0)
+  be32r(b, 0xFFFFFFF0) // raw size: -16 read as signed
+  be32r(b, 0)
+  be32r(b, 0xFFFFFFF0) // payload size: -16 read as signed
+  for i in 0..<16 {
+    b.push(i.to_byte())
+  }
+  let r = try {
+    let _ = aar_index(Bytes::from_array(b))
+    "accepted it anyway"
+  } catch {
+    e => e.to_string()
+  }
+  assert_true(
+    r.contains("a payload of 4294967280 bytes, 16 left in the file"),
+    msg=r,
+  )
+}
+
+///|
+/// The same top-bit case in the raw size, which no length check reads.
+///
+/// `raw` is only used to decide compressed-versus-stored and to report a
+/// ratio, so an overrun test does not cover it. Reading it signed would make a
+/// compressed block look like an incompressible one; reading it unsigned is
+/// what keeps `size < raw` saying what it means. The payload here is a real
+/// empty `bvx$` stream, and the block must be indexed as compressed with the
+/// declared raw size, not silently reclassified.
+test "reject: an aar raw size with the top bit set is still unsigned" {
+  let b : Array[Byte] = []
+  for v in [0x70, 0x62, 0x7A, 0x65] {
+    b.push(v.to_byte())
+  }
+  be32r(b, 0)
+  be32r(b, 4194304)
+  be32r(b, 0)
+  be32r(b, 0xFFFFFFF0) // raw size: -16 read as signed
+  be32r(b, 0)
+  be32r(b, 4) // a four-byte payload, which is smaller than raw
+  for v in [0x62, 0x76, 0x78, 0x24] {
+    b.push(v.to_byte()) // 'bvx$'
+  }
+  let index = aar_index(Bytes::from_array(b)) catch { e => fail(e.to_string()) }
+  assert_eq(index.blocks.length(), 1)
+  // Read signed this is -16, and `4 < -16` is false, so the block would be
+  // reported as stored and its payload passed through as literal bytes.
+  assert_true(index.blocks[0].compressed, msg="expected a compressed block")
+  assert_eq(index.blocks[0].raw, 4294967280L)
 }
 
 ///|
