@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.1.3
+
+### Fixed
+
+- **An archive block header with a negative size walked the file backwards.**
+  `read_u32_be` accumulated into an `Int32` and masked the result with
+  `0xFFFF_FFFF`, which in `Int32` is `-1` — the mask did nothing. Every size
+  field in an Apple Archive header is an unsigned 32-bit number, so
+  `0xFFFFFFF0` read back as `-16`, and `-16` satisfies both checks that guard
+  the walk: it is not zero, so the empty-payload test misses it, and it is not
+  greater than the bytes remaining, so the overrun test misses it too. `pos`
+  then advanced by `-16` and landed behind where it started.
+
+  On a forty-byte file that never terminates. It raises nothing, returns
+  nothing, and allocates a block descriptor on each pass until the wasm heap is
+  exhausted — a decode of a malformed file taking the whole runtime down rather
+  than failing.
+
+  The same function feeds the raw size, which no length check reads: a signed
+  read there made `size < raw` false for a genuine compressed block, silently
+  reclassifying it as stored and passing its stream through as literal bytes.
+
+  `read_u32_be` returns `Int64` now. The overrun check that already existed
+  catches the same input once the value is unsigned.
+
+- **Three test assertions that could not fail.** `contains("outside") ||
+  contains("outside the readable")` is a tautology, the second being a
+  substring of the first. Two more compared bare digits — `contains("12")` on a
+  bounds error matched whether the size or the limit was rendered.
+
+### Verification
+
+- 59 tests, native and wasm, `moon check --deny-warn` clean.
+- 9 generated fixtures still match Apple's decoder byte for byte.
+- 19387 streams sampled from shipped asset catalogs: 0 differ, 0 refused.
+- 4 `.aar` files extract to trees identical to `aa extract`'s.
+
 ## 0.1.2
 
 ### Fixed
