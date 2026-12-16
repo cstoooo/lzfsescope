@@ -75,7 +75,7 @@ pub fn payload(aar : Bytes) -> Bytes raise DecodeError {
 
 ///|
 /// The size the stream expands to, read from the block headers.
-pub fn size(packed : Bytes) -> Int32 raise DecodeError {
+pub fn size(packed : Bytes) -> Int64 raise DecodeError {
   stream_size(packed)
 }
 

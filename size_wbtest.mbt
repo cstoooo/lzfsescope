@@ -75,3 +75,123 @@ test "lzfse: stream_size reads lengths, not bodies" {
     r, "lzfse: bvx- body: [8, 8 + 1073741824) is outside the readable range ending at 24",
   )
 }
+
+///|
+/// A `bvxn` block declaring a size with the top bit set reports it unsigned.
+///
+/// `stream_size` adds the declared length of every block to a running total, and
+/// for a `bvxn` block it adds `n_raw` without passing it to `take` - the field
+/// is not used as a slice length, so the bounds check that guards the other two
+/// block kinds never sees it. Reading it signed made a declared `0xFFFFFFFF`
+/// equal to `-1`, and this sixteen-byte stream returned `-1` as its size.
+///
+/// That is worse than a wrong number. The documented purpose of `stream_size`
+/// is for a caller to decide whether a stream will fit before allocating, and
+/// `-1` passes any check written as `size > budget`. The sum is an `Int64` now,
+/// so what comes back is the four billion the header claims - which is a number
+/// a budget check rejects, and is what the caller needs to see.
+///
+/// `decode` on the same bytes refuses, because it checks the block's output
+/// against the declaration and there is no output at all.
+test "stream_size: a bvxn size with the top bit set stays unsigned" {
+  let b : Array[Byte] = []
+  for v in [0x62, 0x76, 0x78, 0x6E] {
+    b.push(v.to_byte()) // 'bvxn'
+  }
+  for v in [0xFF, 0xFF, 0xFF, 0xFF] {
+    b.push(v.to_byte()) // raw length: -1 read as signed
+  }
+  for v in [0x00, 0x00, 0x00, 0x00] {
+    b.push(v.to_byte()) // payload length: none
+  }
+  for v in [0x62, 0x76, 0x78, 0x24] {
+    b.push(v.to_byte()) // 'bvx$'
+  }
+  let src = Bytes::from_array(b)
+  // The body is empty and the end marker is there, so every framing field in
+  // this stream is well-formed. Only the declared output size is a lie.
+  let n = stream_size(src) catch { e => fail(e.to_string()) }
+  // Not -1, and not a refusal either: the header really does say four billion,
+  // and reporting what the file says is this function's whole job. A caller
+  // comparing it against a budget gets the right answer for a block that size.
+  assert_eq(n, 4294967295L)
+  // `decode` is where the declaration is checked against actual output, and
+  // there is none, so it refuses.
+  let d = try {
+    let _ = decode(src)
+    "decoded it anyway"
+  } catch {
+    e => e.to_string()
+  }
+  assert_true(d.contains("declares 4294967295"), msg=d)
+}
+
+///|
+/// Two blocks whose declared sizes sum past `Int32` do not wrap.
+///
+/// This needs no malformed field at all: two `bvxn` blocks each declaring
+/// `0x7FFFFFFF` bytes are each individually in range for an `Int32`, and their
+/// sum is 4294967294 - which as an `Int32` running total is `-2`. The total is
+/// an `Int64` now, so the answer is the number the two headers add up to.
+test "stream_size: a total past Int32 does not wrap negative" {
+  let b : Array[Byte] = []
+  for _ in 0..<2 {
+    for v in [0x62, 0x76, 0x78, 0x6E] {
+      b.push(v.to_byte())
+    }
+    for v in [0xFF, 0xFF, 0xFF, 0x7F] {
+      b.push(v.to_byte()) // raw length 0x7FFFFFFF
+    }
+    for v in [0x00, 0x00, 0x00, 0x00] {
+      b.push(v.to_byte()) // no payload
+    }
+  }
+  for v in [0x62, 0x76, 0x78, 0x24] {
+    b.push(v.to_byte())
+  }
+  let n = stream_size(Bytes::from_array(b)) catch { e => fail(e.to_string()) }
+  assert_eq(n, 4294967294L)
+}
+
+///|
+/// A `bvx2` block that produces less than its header declares is refused.
+///
+/// The header of a `bvx2` block carries its output size *and* the counts that
+/// determine how much it produces. This decoder read the counts and ignored the
+/// size, so a block declaring `0x7FFFFFFF` bytes decoded without a word of
+/// complaint - and `stream_size`, which believes the declaration, said the
+/// stream was two gigabytes while `decode` handed back ten thousand bytes.
+/// Two public functions disagreeing about the same file, silently.
+///
+/// The fixture here is a real block with one field replaced, so everything about
+/// it is valid except the size it claims.
+test "reject: a bvx2 block that declares more than it produces" {
+  // The first block of `text10k`, whose raw length is a genuine 10000.
+  let original = read("internal/fixtures/single_bvx2.bin")
+  let b : Array[Byte] = []
+  for i in 0..<4 {
+    b.push(original.at(i)) // 'bvx2'
+  }
+  for v in [0xFF, 0xFF, 0xFF, 0x7F] {
+    b.push(v.to_byte()) // raw length: 2147483647
+  }
+  for i in 8..<original.length() {
+    b.push(original.at(i))
+  }
+  let src = Bytes::from_array(b)
+  let r = try {
+    let _ = decode(src)
+    "decoded it anyway"
+  } catch {
+    e => e.to_string()
+  }
+  // The block is otherwise intact, so it decodes all 10000 bytes and then
+  // finds the count short. That is the shape of the error worth having: it
+  // names both numbers, so the reader sees which field is the liar.
+  assert_eq(
+    r, "lzfse: bvx2 block: describes 2147483647 bytes and decoded to 10000",
+  )
+  // And the two functions now agree that this stream is not to be trusted.
+  let n = stream_size(src) catch { e => fail(e.to_string()) }
+  assert_eq(n, 2147483647L)
+}

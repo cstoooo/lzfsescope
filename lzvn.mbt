@@ -193,7 +193,15 @@ const KIND_UNDEFINED : Int32 = 10
 /// `n_raw` comes from the enclosing block header and is a contract: a stream
 /// that produces a different number is malformed, and saying so is better than
 /// returning a shorter answer the caller has no way to notice.
-fn lzvn_decode(src : Bytes, n_raw : Int32) -> Bytes raise DecodeError {
+///
+/// It is an `Int64` because the field is an unsigned 32-bit length. As an
+/// `Int32` a declared `0xFFFFFFF0` arrived as `-16`, and this loop then never
+/// entered - the output length starts at zero, zero is not less than minus
+/// sixteen - so the mismatch below reported a stream that had decoded nothing
+/// against a negative count. Read unsigned, the same claim is four billion, the
+/// loop runs until the input is exhausted, and the mismatch says what actually
+/// went wrong.
+fn lzvn_decode(src : Bytes, n_raw : Int64) -> Bytes raise DecodeError {
   let out = LzvnOutput::{ bytes: [], }
   // The distance is state that most opcodes leave alone: `sml_m`, `lrg_m`,
   // `pre_d`, `sml_l` and `lrg_l` all reuse whatever the last distance-carrying
@@ -201,18 +209,15 @@ fn lzvn_decode(src : Bytes, n_raw : Int32) -> Bytes raise DecodeError {
   // by `copy_match` rather than producing a plausible wrong answer.
   let mut dist = 0
   let mut ip = 0
-  while ip < src.length() && out.bytes.length() < n_raw {
+  while ip < src.length() && out.bytes.length().to_int64() < n_raw {
     let step = lzvn_step(src, ip, out, dist)
     dist = step.1
     ip = ip + step.0
-    if out.bytes.length() > n_raw {
-      raise OutputOverflow(
-        written=out.bytes.length().to_int64(),
-        limit=n_raw.to_int64(),
-      )
+    if out.bytes.length().to_int64() > n_raw {
+      raise OutputOverflow(written=out.bytes.length().to_int64(), limit=n_raw)
     }
   }
-  if out.bytes.length() != n_raw {
+  if out.bytes.length().to_int64() != n_raw {
     raise Corrupt(
       what="lzvn: output length",
       detail="produced \{out.bytes.length()} bytes, the block declares \{n_raw}",

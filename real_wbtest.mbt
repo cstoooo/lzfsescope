@@ -6,7 +6,7 @@
 fn check_real(name : String) -> Unit raise {
   let body = read("internal/fixtures/\{name}.bin")
   let want = read("internal/fixtures/\{name}.raw")
-  let got = lzvn_decode(body, want.length()) catch {
+  let got = lzvn_decode(body, want.length().to_int64()) catch {
     e => fail("\{name}: \{e.to_string()}")
   }
   if got.length() != want.length() {

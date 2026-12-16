@@ -19,7 +19,7 @@ fn bytes_of(values : Array[Int32]) -> Bytes {
 /// Decodes and reports either the bytes or the error.
 fn try_lzvn(src : Bytes, n_raw : Int32) -> String {
   try {
-    let got = lzvn_decode(src, n_raw)
+    let got = lzvn_decode(src, n_raw.to_int64())
     let out = StringBuilder()
     for i in 0..<got.length() {
       out.write_string("\{got.at(i).to_int()} ")

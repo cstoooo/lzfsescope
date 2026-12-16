@@ -67,7 +67,7 @@ test "lzvn: the opcode table matches the reference dispatch" {
 test "reject: an undefined lzvn opcode" {
   let body : Array[Byte] = [0x70, 0xAA, 0xBB]
   let r = try {
-    let _ = lzvn_decode(Bytes::from_array(body), 16)
+    let _ = lzvn_decode(Bytes::from_array(body), 16L)
     "decoded it anyway"
   } catch {
     e => e.to_string()

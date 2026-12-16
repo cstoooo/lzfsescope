@@ -34,7 +34,7 @@ pub fn inspect(Bytes) -> String raise DecodeError
 
 pub fn is_apple_archive(Bytes) -> Bool
 
-pub fn stream_size(Bytes) -> Int32 raise DecodeError
+pub fn stream_size(Bytes) -> Int64 raise DecodeError
 
 // Errors
 pub suberror DecodeError {

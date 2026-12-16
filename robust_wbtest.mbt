@@ -135,7 +135,7 @@ test "reject: lzvn output shorter than declared" {
   // A single small literal opcode: one byte out, and then end of input.
   let body : Array[Byte] = [0xE1, 0x41]
   let r = try {
-    let _ = lzvn_decode(Bytes::from_array(body), 100)
+    let _ = lzvn_decode(Bytes::from_array(body), 100L)
     "decoded it anyway"
   } catch {
     e => e.to_string()
@@ -157,7 +157,7 @@ test "reject: an lzvn match before the start of the output" {
   // wants 255 bytes back from a position that is one byte long.
   let body : Array[Byte] = [0x60, 0xFF, 0x41]
   let r = try {
-    let _ = lzvn_decode(Bytes::from_array(body), 64)
+    let _ = lzvn_decode(Bytes::from_array(body), 64L)
     "decoded it anyway"
   } catch {
     e => e.to_string()

@@ -61,11 +61,40 @@ fn Cursor::byte(self : Cursor, what : String) -> Int32 raise DecodeError {
 
 ///|
 /// Reads a little-endian 32-bit value.
+///
+/// Signed, and only for the four-byte block magic, where the comparison is
+/// against a constant bit pattern and the sign carries no meaning.
 fn Cursor::u32(self : Cursor, what : String) -> Int32 raise DecodeError {
   let mut v = 0
   let mut i = 0
   while i < 4 {
     v = v | (self.byte(what) << (8 * i))
+    i = i + 1
+  }
+  v
+}
+
+///|
+/// Reads a little-endian 32-bit size, unsigned.
+///
+/// Every other four-byte field in a block header is a length, and lengths are
+/// unsigned. Reading one into an `Int32` makes a declared `0xFFFFFFF0` equal to
+/// `-16`, which then behaves as a length in none of the ways a length can:
+/// `-16` is not zero, so a guard against empty payloads misses it, and it is not
+/// larger than the bytes remaining, so a guard against overruns misses it too.
+///
+/// `Cursor::take` rejects a negative `n` outright, which covers the fields that
+/// are passed to it - but not the raw length, which no slice uses. `stream_size`
+/// added that value to its running total unchecked and returned `-1` for a
+/// sixteen-byte stream, and a caller using it to decide whether a stream fits in
+/// memory would have allocated against a negative budget. `Int64` is the type,
+/// and a value the file cannot possibly hold then arrives at the overrun check
+/// as the large positive number it is.
+fn Cursor::size32(self : Cursor, what : String) -> Int64 raise DecodeError {
+  let mut v : Int64 = 0L
+  let mut i = 0
+  while i < 4 {
+    v = v | (self.byte(what).to_int().to_int64() << (8 * i))
     i = i + 1
   }
   v
@@ -91,23 +120,25 @@ fn Cursor::u64(self : Cursor, what : String) -> Int64 raise DecodeError {
 
 ///|
 /// Reads a run of bytes without copying them out.
+///
+/// `n` is an `Int64` because it comes from a length field, which is unsigned.
+/// The comparison was in `Int32` once and that is how a block header claiming
+/// `0x7FFFFFFF` bytes, read 140 bytes into a 168-byte stream, summed to a
+/// negative number: a negative sum is not greater than the buffer length, so
+/// the check passed and the slice was taken from a range that does not exist.
+/// Widening the parameter means a declared length of `4294967295` reaches this
+/// check as itself rather than as `-1`.
 fn Cursor::take(
   self : Cursor,
-  n : Int32,
+  n : Int64,
   what : String,
 ) -> Bytes raise DecodeError {
-  // The comparison is in `Int64`, not in `Int32`. `self.pos + n` with an `n`
-  // read out of a file wraps: a block header claiming 0x7FFFFFFF bytes, read
-  // 140 bytes into the stream, sums to a negative `Int32`, and a negative sum
-  // is not greater than the buffer length - so the check passed and the slice
-  // below was taken from a range that does not exist. The file was 168 bytes
-  // and the block claimed two gigabytes.
-  let end = self.pos.to_int64() + n.to_int64()
-  if n < 0 || end > self.bytes.length().to_int64() {
+  let end = self.pos.to_int64() + n
+  if n < 0L || end > self.bytes.length().to_int64() {
     raise OutOfBounds(
       what~,
       offset=self.pos.to_int64(),
-      size=n.to_int64(),
+      size=n,
       limit=self.bytes.length().to_int64(),
     )
   }
@@ -154,14 +185,14 @@ pub fn decode(src : Bytes) -> Bytes raise DecodeError {
       break
     }
     if magic == BLOCK_UNCOMPRESSED {
-      let n_raw = cur.u32("lzfse: bvx- raw length")
+      let n_raw = cur.size32("lzfse: bvx- raw length")
       let body = cur.take(n_raw, "lzfse: bvx- body")
       out.write_bytesview(body)
       continue
     }
     if magic == BLOCK_LZVN {
-      let n_raw = cur.u32("lzfse: bvxn raw length")
-      let n_payload = cur.u32("lzfse: bvxn payload length")
+      let n_raw = cur.size32("lzfse: bvxn raw length")
+      let n_payload = cur.size32("lzfse: bvxn payload length")
       let body = cur.take(n_payload, "lzfse: bvxn body")
       out.write_bytesview(decode_lzvn_block(body, n_raw))
       continue
@@ -202,7 +233,7 @@ pub fn decode(src : Bytes) -> Bytes raise DecodeError {
 /// The opcode stream is the same one LZFSE's own `bvx2` blocks use for their
 /// matches, so this shares `decode_lzvn_block` with it rather than duplicating
 /// the state machine.
-fn decode_lzvn_block(body : Bytes, n_raw : Int32) -> Bytes raise DecodeError {
+fn decode_lzvn_block(body : Bytes, n_raw : Int64) -> Bytes raise DecodeError {
   lzvn_decode(body, n_raw)
 }
 
@@ -214,9 +245,14 @@ fn decode_lzvn_block(body : Bytes, n_raw : Int32) -> Bytes raise DecodeError {
 /// frequency tables. The tables are themselves compressed, which is what makes
 /// a small block worth compressing.
 fn decode_v2(cur : Cursor, history : Bytes) -> Bytes raise DecodeError {
-  // The block's output length is not needed here: the LMD stream produces
-  // exactly the matches and literals its header describes.
-  ignore(cur.u32("lzfse: bvx2 raw length"))
+  // The block's output length is checked against what the block produces, not
+  // merely skipped. The LMD stream does produce exactly the matches and
+  // literals the header describes, but the header describes those *and* an
+  // output size, and the two can disagree: a block declaring 0x7FFFFFFF bytes
+  // and producing ten thousand decoded without complaint, and `stream_size`
+  // reported two gigabytes for it. A declared length is a contract like any
+  // other, and this is where it is checkable.
+  let n_raw = cur.size32("lzfse: bvx2 raw length")
   let v0 = cur.u64("lzfse: bvx2 packed field 0")
   let v1 = cur.u64("lzfse: bvx2 packed field 1")
   let v2 = cur.u64("lzfse: bvx2 packed field 2")
@@ -250,7 +286,10 @@ fn decode_v2(cur : Cursor, history : Bytes) -> Bytes raise DecodeError {
   // `header_size` counts from the block's magic. `decode` consumed the magic
   // and this function consumed the 4-byte raw length plus the 24 packed bytes,
   // so 32 of it are already behind the cursor.
-  let freq_bytes = cur.take(header_size - 32, "lzfse: bvx2 frequency tables")
+  let freq_bytes = cur.take(
+    (header_size - 32).to_int64(),
+    "lzfse: bvx2 frequency tables",
+  )
   let freq = decode_frequency_tables(freq_bytes)
   // A block whose literals are all one symbol needs no literal payload at
   // all: that symbol fills the state table, every `k` is zero, and decoding
@@ -258,8 +297,11 @@ fn decode_v2(cur : Cursor, history : Bytes) -> Bytes raise DecodeError {
   // `TipsSpotlightHandler` is exactly this shape - so the test is not "the
   // payload is empty" but "the payload is too short for the bits the states
   // will actually ask for", which is checked by the bit stream itself.
-  let literal_payload = cur.take(n_literal_payload, "lzfse: bvx2 literals")
-  let lmd_payload = cur.take(n_lmd_payload, "lzfse: bvx2 lmd")
+  let literal_payload = cur.take(
+    n_literal_payload.to_int64(),
+    "lzfse: bvx2 literals",
+  )
+  let lmd_payload = cur.take(n_lmd_payload.to_int64(), "lzfse: bvx2 lmd")
   // An FSE payload of a couple of bytes cannot hold the initial accumulator,
   // let alone a whole block's states. A stream whose payloads are that short
   // is a block magic that happened to occur inside other data, and saying so
@@ -272,7 +314,7 @@ fn decode_v2(cur : Cursor, history : Bytes) -> Bytes raise DecodeError {
     literal_state,
     freq[3],
   )
-  decode_lmd(
+  let block = decode_lmd(
     lmd_payload,
     n_matches,
     lmd_bits,
@@ -285,6 +327,13 @@ fn decode_v2(cur : Cursor, history : Bytes) -> Bytes raise DecodeError {
     literals,
     history,
   )
+  if block.length().to_int64() != n_raw {
+    raise Corrupt(
+      what="lzfse: bvx2 block",
+      detail="describes \{n_raw} bytes and decoded to \{block.length()}",
+    )
+  }
+  block
 }
 
 ///|
@@ -548,10 +597,22 @@ fn decode_lmd(
 /// How many bytes a stream decodes to, without decoding it.
 ///
 /// Reads only the block headers, so a caller can refuse a stream that would
-/// not fit before allocating for it.
-pub fn stream_size(src : Bytes) -> Int32 raise DecodeError {
+/// not fit before allocating for it. That is why the total is an `Int64`: a
+/// caller comparing this against a byte budget is asking a question a negative
+/// number answers wrongly, and the sum of the declared lengths came from signed
+/// four-byte fields, so a `bvxn` block declaring `0xFFFFFFFF` bytes made this
+/// return `-1` for a sixteen-byte stream. Two blocks of `0x7FFFFFFF` wrapped to
+/// `-2` on their own, with no negative field anywhere in the file.
+///
+/// The declared length of a `bvx-` or `bvxn` body is also checked against the
+/// file, because it can be checked: the block says how many bytes it occupies,
+/// and a claim the file cannot satisfy is a corrupt block rather than a size.
+/// The `bvx2` payload lengths go through `take` for the same reason. What is
+/// *not* checked is that the bytes produce that many - that needs decoding,
+/// which is the thing this function exists to avoid.
+pub fn stream_size(src : Bytes) -> Int64 raise DecodeError {
   let cur = Cursor::{ bytes: src, pos: 0, }
-  let mut total = 0
+  let mut total : Int64 = 0L
   let mut saw_end = false
   while cur.pos < src.length() {
     let magic = cur.u32("lzfse: block magic")
@@ -560,27 +621,27 @@ pub fn stream_size(src : Bytes) -> Int32 raise DecodeError {
       break
     }
     if magic == BLOCK_UNCOMPRESSED {
-      let n_raw = cur.u32("lzfse: bvx- raw length")
+      let n_raw = cur.size32("lzfse: bvx- raw length")
       total = total + n_raw
       ignore(cur.take(n_raw, "lzfse: bvx- body"))
     } else if magic == BLOCK_LZVN {
-      let n_raw = cur.u32("lzfse: bvxn raw length")
-      let n_payload = cur.u32("lzfse: bvxn payload length")
+      let n_raw = cur.size32("lzfse: bvxn raw length")
+      let n_payload = cur.size32("lzfse: bvxn payload length")
       total = total + n_raw
       ignore(cur.take(n_payload, "lzfse: bvxn body"))
     } else if magic == BLOCK_V2 {
       // The entropy-coded form is the common case, so leaving it out made
       // `stream_size` refuse most real streams while `decode` read them
       // happily. Every field needed to skip the block is in its header.
-      let n_raw = cur.u32("lzfse: bvx2 raw length")
+      let n_raw = cur.size32("lzfse: bvx2 raw length")
       let v0 = cur.u64("lzfse: bvx2 field 0")
       let v1 = cur.u64("lzfse: bvx2 field 1")
       let v2 = cur.u64("lzfse: bvx2 field 2")
       let header_size = field_of(v2, 0, 32)
       total = total + n_raw
-      ignore(cur.take(header_size - 32, "lzfse: bvx2 tables"))
-      ignore(cur.take(field_of(v0, 20, 20), "lzfse: bvx2 literals"))
-      ignore(cur.take(field_of(v1, 40, 20), "lzfse: bvx2 lmd"))
+      ignore(cur.take((header_size - 32).to_int64(), "lzfse: bvx2 tables"))
+      ignore(cur.take(field_of(v0, 20, 20).to_int64(), "lzfse: bvx2 literals"))
+      ignore(cur.take(field_of(v1, 40, 20).to_int64(), "lzfse: bvx2 lmd"))
     } else if magic == BLOCK_V1 {
       // The size is still in the header even though the block cannot be
       // decoded, so the sum is right and the refusal is about the block's
@@ -609,7 +670,7 @@ pub fn stream_size(src : Bytes) -> Int32 raise DecodeError {
 pub fn inspect(src : Bytes) -> String raise DecodeError {
   let cur = Cursor::{ bytes: src, pos: 0, }
   let out = StringBuilder()
-  let mut total = 0
+  let mut total : Int64 = 0L
   let mut blocks = 0
   let mut saw_end = false
   while cur.pos < src.length() {
@@ -620,20 +681,20 @@ pub fn inspect(src : Bytes) -> String raise DecodeError {
     }
     blocks = blocks + 1
     if magic == BLOCK_UNCOMPRESSED {
-      let n_raw = cur.u32("lzfse: bvx- raw length")
+      let n_raw = cur.size32("lzfse: bvx- raw length")
       total = total + n_raw
       out.write_string("block \{blocks - 1}: uncompressed, \{n_raw} bytes\n")
       ignore(cur.take(n_raw, "lzfse: bvx- body"))
     } else if magic == BLOCK_LZVN {
-      let n_raw = cur.u32("lzfse: bvxn raw length")
-      let n_payload = cur.u32("lzfse: bvxn payload length")
+      let n_raw = cur.size32("lzfse: bvxn raw length")
+      let n_payload = cur.size32("lzfse: bvxn payload length")
       total = total + n_raw
       out.write_string(
         "block \{blocks - 1}: lzvn, \{n_raw} bytes from \{n_payload} encoded\n",
       )
       ignore(cur.take(n_payload, "lzfse: bvxn body"))
     } else if magic == BLOCK_V2 {
-      let n_raw = cur.u32("lzfse: bvx2 raw length")
+      let n_raw = cur.size32("lzfse: bvx2 raw length")
       let v0 = cur.u64("lzfse: bvx2 field 0")
       let v1 = cur.u64("lzfse: bvx2 field 1")
       let v2 = cur.u64("lzfse: bvx2 field 2")
@@ -646,9 +707,9 @@ pub fn inspect(src : Bytes) -> String raise DecodeError {
       out.write_string(
         "block \{blocks - 1}: entropy-coded, \{n_raw} bytes, \{n_literals} literals across \{n_matches} matches\n",
       )
-      ignore(cur.take(header_size - 32, "lzfse: bvx2 tables"))
-      ignore(cur.take(n_literal_payload, "lzfse: bvx2 literals"))
-      ignore(cur.take(n_lmd_payload, "lzfse: bvx2 lmd"))
+      ignore(cur.take((header_size - 32).to_int64(), "lzfse: bvx2 tables"))
+      ignore(cur.take(n_literal_payload.to_int64(), "lzfse: bvx2 literals"))
+      ignore(cur.take(n_lmd_payload.to_int64(), "lzfse: bvx2 lmd"))
     } else if magic == BLOCK_V1 {
       raise Unsupported(what="lzfse: bvx1 blocks")
     } else {
