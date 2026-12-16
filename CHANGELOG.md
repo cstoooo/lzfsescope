@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.1.1
+
+### Fixed
+
+- **A stored block whose payload began with `bvx2` was decoded as a stream.**
+  `aar_index` decided whether a block was compressed by looking at its first
+  four bytes. A stored block is a slice of the archive payload, and that
+  payload contains file data, so a slice can begin with the magic by
+  coincidence — one did, at offset 208 of a 300 kB stored block on the machine
+  this was written against. An archive whose block boundary fell there failed
+  to decode, with an error about a packed field, on a file that is valid.
+
+  The decision now comes from the header: a marked block whose two sizes are
+  equal is stored, and one whose payload is smaller than what it produces is a
+  stream. Both halves are needed. `aa archive` writes the `pbze` marker on
+  blocks whose data did not compress, so the marker alone would be wrong in the
+  other direction.
+
+  Two regression tests cover it, one for each wrong criterion.
+
+### Verification
+
+- 49 tests, native and wasm, `moon check --deny-warn` clean.
+- Five `.aar` files still extract to trees identical to `aa extract`'s.
+
 ## 0.1.0
 
 First release. Decodes the three block forms Apple's encoder writes into an
