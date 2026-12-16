@@ -89,7 +89,15 @@ test "lzvn: small distance" {
   // 0x01: L=0, M=3, D=1. Then the low distance byte 0x00, so distance 0.
   // A distance of zero is not a match and must be refused.
   let r = try_lzvn(bytes_of([0x01, 0x00]), 3)
-  assert_true(r.contains("distance"), msg=r)
+  // The whole message. The low byte 0x00 is read at `ip + 1`; a decoder that
+  // read it at `ip + 2` would get nothing and fail elsewhere, and one that
+  // forgot the opcode's three bits would report distance 0 too. The 256 is
+  // the low byte alone, which says the opcode's bits contributed nothing to a
+  // distance whose three bits are zero - and the position says the literal
+  // was never copied before the match was attempted.
+  assert_eq(
+    r, "error: lzvn: match distance: 256 bytes back from position 0, which is shorter than that",
+  )
 }
 
 ///|
@@ -121,7 +129,11 @@ test "lzvn: medium distance, including 0xA7" {
   // the same two bytes as a full 16-bit distance of zero too, so the
   // distinguishing case is the match length below.
   let r = try_lzvn(bytes_of([0xA7, 0x00, 0x00, 0x41]), 40)
-  assert_true(r.contains("distance"), msg=r)
+  // `value 0 is out of range`, not `N bytes back from position M`. The first
+  // form is the one raised before any copy is attempted, and a large-distance
+  // decoder would have gone on to attempt a copy - so the shape of the message
+  // is what proves the opcode took the medium branch.
+  assert_eq(r, "error: lzvn: match distance: value 0 is out of range")
 }
 
 ///|
@@ -132,7 +144,13 @@ test "lzvn: medium distance, including 0xA7" {
 test "lzvn: large distance reads a 16-bit field" {
   // 0x07: L=0, M=3, and the two following bytes are the distance.
   let r = try_lzvn(bytes_of([0x07, 0xFF, 0xFF]), 3)
-  assert_true(r.contains("65535"), msg=r)
+  // Sixteen bits, both bytes, big-endian: a decoder that read them the other
+  // way round would say 65535 here too, so the pair is chosen to be symmetric
+  // on purpose - what this pins is the width, not the order. The order is
+  // pinned by the small-distance test, whose two halves are 0 and 0x01.
+  assert_eq(
+    r, "error: lzvn: match distance: 65535 bytes back from position 0, which is shorter than that",
+  )
 }
 
 ///|
@@ -180,5 +198,10 @@ test "lzvn: end of stream early is refused" {
 /// two are unrelated.
 test "lzvn: a literal past the end of the input" {
   let r = try_lzvn(bytes_of([0xEF, 0x41]), 15)
-  assert_true(r.contains("outside"), msg=r)
+  // The opcode is at 0, so the literal bytes begin at 1 and the claim is
+  // fifteen of them against one available. Both numbers are on the line
+  // because a check against the *declared output* of 15 would pass.
+  assert_eq(
+    r, "error: lzvn: literal bytes: [1, 1 + 15) is outside the readable range ending at 2",
+  )
 }

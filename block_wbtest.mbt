@@ -123,8 +123,13 @@ test "lzfse: a bvx2 block's header fields agree with its declared size" {
   let report = inspect(block) catch { e => fail(e.to_string()) }
   // 240 literals and 189 matches in 10000 bytes. The matches have to account
   // for the difference: 10000 - 240 = 9760 bytes over 189 matches.
-  assert_true(report.contains("240 literals across 189 matches"), msg=report)
-  assert_true(report.contains("10000 bytes"), msg=report)
+  //
+  // The whole line. Three `contains` calls would have passed on a report that
+  // printed those numbers in the wrong order or attached the wrong one to the
+  // wrong noun, which is the only way this line can be wrong.
+  assert_eq(
+    report, "block 0: entropy-coded, 10000 bytes, 240 literals across 189 matches\n1 blocks, 10000 bytes decoded\n",
+  )
   let decoded = decode(block) catch { e => fail(e.to_string()) }
   let want = read("internal/fixtures/text10k.raw")
   if decoded.length() != want.length() {
