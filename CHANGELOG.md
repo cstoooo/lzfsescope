@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Fixed
+
+- **A block could name more work than a file contains.** `n_literals` and
+  `n_matches` are loop bounds and both are twenty-bit fields, so a ten-kilobyte
+  block could declare 1,048,575 literals - and the literal decoder walked the
+  number the header named rather than the bytes the payload held. The work a
+  file could demand was set by a field it chose, not by its size. Both are
+  capped at the values the reference uses in `lzfse_check_block_header_v1`,
+  40,000 and 10,000, in the one place both block versions pass through.
+
+- **Decoding an n-block stream copied the decoded prefix n times, one byte at a
+  time.** `decode_lmd` rebuilds its output array as the whole history on every
+  call and copied its own output out the same way. Both are single blits now:
+  2,431 ms down to 1,736 ms on a 4 MB, 120-block stream. Blitting the literal
+  run and blitting non-overlapping matches were measured and were slower, and
+  the comments say so where the byte loops are.
+
 ### Added
 
 - **`bvx1` blocks, which were refused before.** The format defines four block
@@ -33,9 +50,10 @@
 
 ### Verification
 
-- 64 tests, native and wasm, `moon check --deny-warn` clean.
+- 68 tests, native and wasm, `moon check --deny-warn` clean.
 - 9 generated fixtures still match Apple's decoder byte for byte.
-- Every `.car` on this machine, 1,140 files, cross-checked stream by stream.
+- Every `.car` on this machine, 1,140 files, 175,222 streams, compared with
+  Apple's decoder: 0 differ, 0 it decodes and this refuses.
 
 ## 0.1.3
 
