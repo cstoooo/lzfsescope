@@ -126,7 +126,9 @@ test "reject: a stream with no end marker" {
   } catch {
     e => e.to_string()
   }
-  assert_true(r.contains("bvx$"), msg=r)
+  assert_eq(
+    r, "lzfse: stream: ended without the bvx$ marker, so the last block may be truncated",
+  )
 }
 
 ///|

@@ -72,5 +72,8 @@ test "reject: an undefined lzvn opcode" {
   } catch {
     e => e.to_string()
   }
-  assert_true(r.contains("0x70"), msg=r)
+  // The whole message: the opcode, the byte it was found at, and that it is not
+  // an instruction. `contains("0x70")` also passes if the decoder reported 0x70
+  // as an offset rather than as the opcode it refused.
+  assert_eq(r, "lzvn: opcode: 0x70 at byte 0 is not a defined instruction")
 }

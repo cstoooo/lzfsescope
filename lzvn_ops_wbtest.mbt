@@ -187,7 +187,9 @@ test "lzvn: padding opcodes produce nothing" {
 /// than the short output produced so far.
 test "lzvn: end of stream early is refused" {
   let r = try_lzvn(bytes_of([0xE1, 0x41, 0x06]), 100)
-  assert_true(r.contains("end of stream"), msg=r)
+  assert_eq(
+    r, "error: lzvn: end of stream: reached the end-of-stream opcode at byte 2 with 1 bytes produced so far",
+  )
 }
 
 ///|
