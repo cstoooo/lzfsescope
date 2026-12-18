@@ -24,7 +24,7 @@ test "lzfse: stream_size agrees with decode on every sample" {
     let declared = stream_size(packed) catch {
       e => fail("\{name}: stream_size failed: \{e.to_string()}")
     }
-    if declared.to_int() != decoded.length() {
+    if declared != decoded.length().to_int64() {
       fail(
         "\{name}: stream_size says \{declared}, decode produced \{decoded.length()}",
       )

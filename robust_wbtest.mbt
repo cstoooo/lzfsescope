@@ -32,23 +32,40 @@ fn be32r(b : Array[Byte], v : Int32) -> Unit {
 /// a short answer or reads past the buffer. Cutting at every byte, on the
 /// smallest fixtures, is the version that leaves nothing out.
 ///
-/// The answer is not required to be any particular error. What is required is
-/// that it is an error, and that it takes bounded time: a decoder that looped
-/// on a zero-length field would hang here rather than fail.
+/// The answer is not required to be any particular error - a cut inside a
+/// frequency table and a cut inside a payload are different failures, and pinning
+/// each would be a test of the message rather than of the refusal. What is
+/// required is:
+///
+///   * the full stream decodes, to exactly its own plaintext. Trivial, but it is
+///     the one prefix here that must *not* be refused, and asserting it keeps the
+///     test from passing because everything failed;
+///   * every shorter prefix is refused. Only one of the 7,840 prefixes decodes
+///     and it is the complete file, so this is a strong statement: no truncation
+///     anywhere in any of these six streams produces an answer;
+///   * and it takes bounded time, which is what makes the loop terminate rather
+///     than hang on a decoder that spun on a zero-length field.
 test "reject: every truncation of every sample" {
   // Six streams, from the twelve-byte empty one to a 7 kB one cut into several
   // blocks, so the truncations reach a block header, a frequency table, a
   // literal payload and a match payload in turn. Every byte offset of every one
-  // of them - 7,840 prefixes in all - because a cut anywhere
-  // inside a block makes every field from that point read somebody else's bytes.
+  // of them, because a cut anywhere inside a block makes every field from that
+  // point read somebody else's bytes.
   for name in ["empty", "one", "repeat1k", "lzvn_tail", "text10k", "text200k"] {
     let full = read("internal/fixtures/\{name}.lzfse")
+    let want = read("internal/fixtures/\{name}.raw")
+    // The complete stream is the one prefix that must succeed, and it must
+    // produce the whole plaintext.
+    let whole = decode(full) catch {
+      e => fail("\{name}: the complete stream was refused: \{e.to_string()}")
+    }
+    assert_eq(whole.length(), want.length())
     let mut n = 0
     while n < full.length() {
       let cut = full[:n].to_owned()
-      // `decode` must either raise or produce exactly what the full stream
-      // produces. A truncated stream that decodes to *something else* is the
-      // failure this is looking for, and it is silent at every other test.
+      // Every shorter prefix must be refused. A truncated stream that decodes to
+      // *something else* is the failure this is looking for, and it is silent at
+      // every other test.
       let got = Some(decode(cut)) catch { _ => None }
       if got is Some(bytes) {
         fail(

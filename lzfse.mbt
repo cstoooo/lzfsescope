@@ -611,6 +611,27 @@ fn check_frequencies(freq : Array[Array[Int32]]) -> Unit raise DecodeError {
 }
 
 ///|
+/// How many bits each frequency prefix consumes: the width column of
+/// `lzfse_decode_v1_freq_value`.
+///
+/// Eight and fourteen are the two escape widths - the value is then read from
+/// the bits above the prefix, not from a table.
+let freq_nbits_table : Array[Int32] = [
+  2, 3, 2, 5, 2, 3, 2, 8, 2, 3, 2, 5, 2, 3, 2, 14, 2, 3, 2, 5, 2, 3, 2, 8, 2, 3,
+  2, 5, 2, 3, 2, 14,
+]
+
+///|
+/// What each frequency prefix means when its width is not an escape.
+///
+/// The four `-1` entries sit at prefixes 7, 15, 23 and 31, which are exactly the
+/// slots whose width is an escape, so they are never read as a value.
+let freq_value_table : Array[Int32] = [
+  0, 2, 1, 4, 0, 3, 1, -1, 0, 2, 1, 5, 0, 3, 1, -1, 0, 2, 1, 6, 0, 3, 1, -1, 0, 2,
+  1, 7, 0, 3, 1, -1,
+]
+
+///|
 /// A byte-at-a-time reader for the fixed frequency code.
 priv struct FreqReader {
   bytes : Bytes
@@ -630,24 +651,13 @@ fn FreqReader::read_value(self : FreqReader) -> Int32 raise DecodeError {
   }
   let bits = self.accum
   let low = (bits & 31U).reinterpret_as_int()
-  // The two tables from `lzfse_decode_v1_freq_value`: how many bits this code
-  // consumes, and what it means. The 8 and 14 cases escape to a wider value
-  // read from the same accumulator.
-  let nbits_table : Array[Int32] = [
-    2, 3, 2, 5, 2, 3, 2, 8, 2, 3, 2, 5, 2, 3, 2, 14, 2, 3, 2, 5, 2, 3, 2, 8, 2, 3,
-    2, 5, 2, 3, 2, 14,
-  ]
-  let value_table : Array[Int32] = [
-    0, 2, 1, 4, 0, 3, 1, -1, 0, 2, 1, 5, 0, 3, 1, -1, 0, 2, 1, 6, 0, 3, 1, -1, 0,
-    2, 1, 7, 0, 3, 1, -1,
-  ]
-  let n = nbits_table[low]
+  let n = freq_nbits_table[low]
   let value = if n == 8 {
     8 + ((bits >> 4).reinterpret_as_int() & 0x0F)
   } else if n == 14 {
     24 + ((bits >> 4).reinterpret_as_int() & 0x3FF)
   } else {
-    value_table[low]
+    freq_value_table[low]
   }
   if n > self.nbits {
     raise Corrupt(

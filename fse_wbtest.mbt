@@ -83,28 +83,34 @@ test "fse: the frequency code's two escape cases" {
 }
 
 ///|
-/// The four slots that carry `-1` in the value table are exactly the escapes.
+/// Every one of the thirty-two prefixes decodes to the value the reference table
+/// gives it, and none of them is refused.
 ///
-/// The reference table writes `-1` in the value column for low bits 7, 15, 23
-/// and 31, and those same four slots carry 8 or 14 in the width column. The
-/// reader tests the width first, so the `-1` is never the answer: those four
-/// codes escape and the thirty-two-entry table is only twenty-eight values
-/// wide in practice.
+/// The `-1` entries in the reference's value column are exactly the four slots
+/// whose width column says eight or fourteen, so the reader tests the width
+/// first and the `-1` is never the answer. That makes the `value < 0` check in
+/// `read_value` unreachable from any input - worth knowing before trusting it to
+/// catch anything. It stays as a guard against the two tables being transcribed
+/// out of step: if a `-1` ever moved to a slot with a small width, the check
+/// would fire instead of a negative frequency entering a sum.
 ///
-/// That makes the `value < 0` check in `read_value` unreachable from any
-/// input, which is worth knowing before trusting it to catch anything. It is
-/// kept as a guard against the two tables being transcribed out of step - if a
-/// `-1` ever moved to a slot with a small width, the check would fire instead
-/// of a negative frequency entering a sum. This test is what says whether the
-/// guard is load-bearing: it asserts the two tables still line up, so a future
-/// edit that breaks the alignment fails here rather than silently reaching
-/// dead code that was written to be reached.
-test "fse: every frequency code either escapes or has a value" {
-  // All thirty-two prefixes, read from a word that is all ones so that the
-  // escape payloads are at their maximum and no code can fail for lack of
-  // bits.
-  for low in 0..<32 {
-    let accum = 0xFFFFFFFFU
+/// The expected numbers are `lzfse_decode_v1_freq_value`'s, prefix by prefix.
+/// All thirty-two are listed rather than a sample, because the failure this
+/// catches is one entry of a transcribed table being wrong, and a sample would
+/// have to be lucky to include it. The earlier version of this test looped over
+/// the prefixes and fed the same word every time, so it checked one prefix
+/// thirty-two times and would have passed with the whole table shifted.
+test "fse: all thirty-two frequency prefixes decode to their table value" {
+  let want : Array[Int32] = [
+    // The escape slots are 7, 15, 23 and 31: 8 + payload and 24 + payload, with
+    // a payload of zero here, so 8 and 24.
+    0, 2, 1, 4, 0, 3, 1, 8, 0, 2, 1, 5, 0, 3, 1, 24, 0, 2, 1, 6, 0, 3, 1, 9, 0, 2,
+    1, 7, 0, 3, 1, 25,
+  ]
+  for prefix in 0..<32 {
+    // The word is the prefix itself: its low five bits select the case and every
+    // bit above them is zero, so an escape reads a payload of zero.
+    let accum : UInt32 = prefix.reinterpret_as_uint()
     let r = FreqReader::{
       bytes: Bytes::from_array([]),
       pos: 0,
@@ -112,8 +118,15 @@ test "fse: every frequency code either escapes or has a value" {
       nbits: 32,
     }
     let got = Some(r.read_value()) catch { _ => None }
-    if got is None {
-      fail("prefix \{low} was refused; the two tables have drifted apart")
+    match got {
+      Some(v) =>
+        if v != want[prefix] {
+          fail(
+            "prefix \{prefix} decoded to \{v}, the format says \{want[prefix]}",
+          )
+        }
+      None =>
+        fail("prefix \{prefix} was refused; the two tables have drifted apart")
     }
   }
 }
