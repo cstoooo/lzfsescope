@@ -1,9 +1,10 @@
-// The three block kinds, built by hand.
+// The block kinds, built by hand.
 //
 // The fixtures prove the decoder against Apple's encoder on input this
 // repository chose. These prove the parts of the format that input never
 // reaches: a block with no literals, a table with a single symbol, a block
-// whose payload is empty.
+// whose payload is empty - and `bvx1`, which no `lzfse`-produced file contains
+// at all, so it has to be constructed rather than found.
 
 ///|
 /// Appends a little-endian four-byte value.
@@ -122,23 +123,12 @@ test "lzfse: a bvx2 block's header fields agree with its declared size" {
 }
 
 ///|
-/// The same fields, each placed where no other field shares its bits.
+/// The real block with its three 64-bit words replaced whole.
 ///
-/// The fixture above is one real header, and a header is a *product*: every
-/// field holds some value, so a decoder that read `n_literals` from the match
-/// field is caught only because those two happen to differ. A decoder that
-/// reads it from a neighbouring field with the same value is not caught at all.
-/// That is the fixture's blind spot.
-///
-/// This block is built so that no two fields hold the same number, and so that
-/// each sits at the edge of its width - a 20-bit field at all ones, the literal
-/// states in the 1000s where a ten-bit field is the only one that can hold
-/// them. A mask one bit too wide or narrow then shows up as a wrong number
-/// rather than as an overrun somewhere else.
-///
-/// The real block, with its three 64-bit words replaced whole. The frequency
-/// tables and payloads are the fixture's own, so the block still parses and the
-/// fields under test are the only numbers this test wrote.
+/// The frequency tables and payloads are the fixture's own, so the block still
+/// parses and the fields under test are the only numbers this test wrote. That
+/// is what makes it a test of the field offsets rather than of the whole block:
+/// everything else about this input is known good.
 fn inspect_with_words(
   n_raw : Int32,
   v0 : Int64,
@@ -161,6 +151,18 @@ fn inspect_with_words(
 }
 
 ///|
+/// The fields `inspect` prints, each placed where no other field shares its bits.
+///
+/// The fixture above is one real header, and a header is a *product*: every
+/// field holds some value, so a decoder that read `n_literals` from the match
+/// field is caught only because those two happen to differ. A decoder that
+/// reads it from a neighbouring field with the same value is not caught at all.
+/// That is the fixture's blind spot.
+///
+/// So one field is moved at a time to a number nothing else in the header holds,
+/// and at a value that only its own width can represent. A mask one bit too wide
+/// or too narrow then shows up as a wrong number rather than as an overrun
+/// somewhere else.
 test "lzfse: each bvx2 header field is read from its own bit offset" {
   // n_literals = 0xFFFFF (bits 0..20), n_literal_payload = the fixture's own
   // because the payload has to still be there, n_matches = 0x0ABCD (40..60),
@@ -324,13 +326,10 @@ fn v1_from_v2(v2 : Bytes) -> Bytes raise {
   let v0 = word_at(v2, 8)
   let w1 = word_at(v2, 16)
   let w2 = word_at(v2, 24)
-  let n_raw = (
-      v2.at(4).to_int() |
-      (v2.at(5).to_int() << 8) |
-      (v2.at(6).to_int() << 16) |
-      (v2.at(7).to_int() << 24)
-    ) &
-    0xFFFF_FFFF
+  // The low half of the word at offset 4, which is the raw length: a `bvx2`
+  // block has magic, then a four-byte length, then the three packed words. The
+  // mask is `Int64` so that a length with its top bit set stays a length.
+  let n_raw = (word_at(v2, 4) & 0xFFFF_FFFFL).to_int()
   let n_literals = ((v0 >> 0) & 0xFFFFFL).to_int()
   let n_literal_payload = ((v0 >> 20) & 0xFFFFFL).to_int()
   let n_matches = ((v0 >> 40) & 0xFFFFFL).to_int()
@@ -351,7 +350,7 @@ fn v1_from_v2(v2 : Bytes) -> Bytes raise {
   for v in [0x62, 0x76, 0x78, 0x31] {
     b.push(v.to_byte()) // 'bvx1'
   }
-  le32b(b, n_raw)
+  le32b(b, n_raw.to_int())
   le32b(b, n_literal_payload + n_lmd_payload) // n_payload_bytes
   le32b(b, n_literals)
   le32b(b, n_matches)
@@ -484,4 +483,117 @@ test "lzfse: a multi-block stream converts to bvx1 block by block" {
     }
     i = i + 1
   }
+}
+
+///|
+/// `inspect` and `stream_size` read a `bvx1` block as they read a `bvx2` one.
+///
+/// Both were changed to take the shared header path, and neither had a test
+/// that reached a `bvx1` block: every fixture is `bvx2`, because that is what
+/// the encoder writes. A reader that handled `bvx1` in `decode` but left
+/// `stream_size` rejecting it would pass every test above while making the
+/// cheap size check unusable on exactly the blocks that need it least often.
+///
+/// The answer must also be *the same* as for the block it was converted from.
+/// The two headers hold the same numbers in different places, so any difference
+/// in what these functions report is a difference in how a header was read.
+test "lzfse: inspect and stream_size read a bvx1 block" {
+  let original = read("internal/fixtures/single_bvx2.bin")
+  let converted = v1_from_v2(original)
+  assert_eq(
+    inspect(converted) catch {
+      e => fail(e.to_string())
+    },
+    inspect(original) catch {
+      e => fail(e.to_string())
+    },
+  )
+  assert_eq(
+    stream_size(converted) catch {
+      e => fail(e.to_string())
+    },
+    stream_size(original) catch {
+      e => fail(e.to_string())
+    },
+  )
+  // And the number itself, so that two functions agreeing on a wrong answer
+  // would still be caught by the fixture's known expansion.
+  assert_eq(stream_size(converted) catch { e => fail(e.to_string()) }, 10000L)
+}
+
+///|
+/// A `bvx1` block whose frequency tables do not fill their states is refused.
+///
+/// A `bvx2` block's tables are checked by the compression code that reads them.
+/// A `bvx1` block's are plain integers, so nothing decodes them and the check
+/// has to be made explicitly - otherwise a table whose counts add up to less
+/// than the state space builds a table with uninitialised states, and the block
+/// decodes to plausible-looking wrong bytes.
+///
+/// The conversion helper is what makes this reachable: it writes a real block's
+/// tables, so corrupting one count is the only difference from a block that
+/// decodes correctly.
+test "reject: a bvx1 block whose frequency tables do not add up" {
+  let converted = v1_from_v2(read("internal/fixtures/single_bvx2.bin"))
+  // The literal table is the last of the four and holds 256 counts, so it ends
+  // at the end of the header. The first count is the first two bytes of it.
+  let literal_table_at = V1_HEADER_SIZE.to_int() - 256 * 2
+  let b : Array[Byte] = []
+  for i in 0..<literal_table_at {
+    b.push(converted.at(i))
+  }
+  // Bump the first literal count by one. The literal table must sum to 1024;
+  // this makes it 1025, which is as wrong as 1023 and easier to see.
+  let lo = converted.at(literal_table_at).to_int()
+  let hi = converted.at(literal_table_at + 1).to_int()
+  let first = (hi << 8) | lo
+  let bumped = first + 1
+  b.push((bumped & 0xFF).to_byte())
+  b.push(((bumped >> 8) & 0xFF).to_byte())
+  for i in (literal_table_at + 2)..<converted.length() {
+    b.push(converted.at(i))
+  }
+  let r = try {
+    let _ = decode(Bytes::from_array(b))
+    "decoded it anyway"
+  } catch {
+    e => e.to_string()
+  }
+  assert_eq(
+    r, "lzfse: frequency table: literal sums to 1025, the format needs 1024",
+  )
+}
+
+///|
+/// A `bvx1` block's two bit counts are signed, and the fixture proves it.
+///
+/// `literal_bits` and `lmd_bits` say how many bits of the final accumulator are
+/// left over, and they are `int32_t` because the answer is normally negative:
+/// the encoder bias is seven, so a block that ended mid-byte stores `-7`..`0`.
+/// Reading them unsigned gives 4294967289 instead, and the bit stream then tries
+/// to read four billion bits it does not have.
+///
+/// This is checked through a real block rather than by calling the reader,
+/// because the value's whole meaning is what it does to the stream. Converting
+/// a real `bvx2` block writes its counts at the `bvx1` offsets, so a reader that
+/// got the signedness wrong decodes this block incorrectly and one that got the
+/// offsets wrong crashes into the states after it.
+test "lzfse: a bvx1 block's bit counts are signed" {
+  let converted = v1_from_v2(read("internal/fixtures/single_bvx2.bin"))
+  // The header opens with magic and six 32-bit fields - raw length, payload
+  // length, literal count, match count, literal payload length, LMD payload
+  // length - so `literal_bits` begins at byte 28. Read it with the same accessor
+  // the block reader uses, so that "signed" means the same thing to the test as
+  // to the decoder.
+  let at_28 = Cursor::{ bytes: converted[28:].to_owned(), pos: 0, }
+  let signed = at_28.i32("test: literal bits")
+  if signed >= 0 {
+    fail(
+      "this fixture's literal_bits is \{signed}, so it does not exercise the negative case; pick a block that ends mid-byte",
+    )
+  }
+  // The block still decodes, which it can only do if the count was read as a
+  // small negative number and not as the four-billion version of itself.
+  let got = decode(converted) catch { e => fail(e.to_string()) }
+  assert_eq(got.length(), 10000)
 }

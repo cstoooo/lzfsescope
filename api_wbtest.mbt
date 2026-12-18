@@ -7,8 +7,10 @@
 /// The exact text is asserted rather than a substring, because the numbers are
 /// the point: a `bvx2` header carries the literal count and the match count,
 /// and a reader that confused them would still print a line that looks right.
-/// These three fixtures cover the three kinds, and `noise100k` is the one that
-/// is cut into several blocks.
+/// These fixtures cover the kinds that files contain - `bvx-`, `bvxn` and
+/// `bvx2`, the last in a stream cut into several blocks. The fourth kind,
+/// `bvx1`, cannot be found in a file at all; it is covered in `block_wbtest`,
+/// where a `bvx2` block is converted into one.
 test "lzfse: inspect describes each block kind" {
   let cases : Array[(String, String)] = [
     ("empty", "block 0: uncompressed, 0 bytes\n1 blocks, 0 bytes decoded\n"),

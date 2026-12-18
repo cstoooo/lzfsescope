@@ -36,9 +36,11 @@ fn be32r(b : Array[Byte], v : Int32) -> Unit {
 /// that it is an error, and that it takes bounded time: a decoder that looped
 /// on a zero-length field would hang here rather than fail.
 test "reject: every truncation of every sample" {
-  // Five kinds of stream, from the twelve-byte empty one to a 7 kB stream
-  // that is cut into several blocks, so the truncations reach a block header,
-  // a frequency table, a literal payload and a match payload in turn.
+  // Six streams, from the twelve-byte empty one to a 7 kB one cut into several
+  // blocks, so the truncations reach a block header, a frequency table, a
+  // literal payload and a match payload in turn. Every byte offset of every one
+  // of them - 7,840 prefixes in all - because a cut anywhere
+  // inside a block makes every field from that point read somebody else's bytes.
   for name in ["empty", "one", "repeat1k", "lzvn_tail", "text10k", "text200k"] {
     let full = read("internal/fixtures/\{name}.lzfse")
     let mut n = 0
