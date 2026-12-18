@@ -701,10 +701,13 @@ fn decode_lmd(
   // starts as the history this stream has already produced rather than empty.
   // Starting empty makes the first long-distance match in the second block of
   // a multi-block stream look like a corrupt distance.
-  let written : Array[Byte] = []
-  for i in 0..<history.length() {
-    written.push(history.at(i))
-  }
+  //
+  // The history is copied in one go rather than a byte at a time. A block that
+  // reaches back into its predecessors is normal - a match can point at any
+  // earlier byte - and `history` is the whole decoded prefix, so pushing it byte
+  // by byte makes decoding a stream quadratic in the number of blocks. One blit
+  // is the same result for a fraction of the work.
+  let written : Array[Byte] = history.to_array()
   let base = history.length()
   let mut lit_pos = 0
   let mut l_state = l_state0
@@ -748,6 +751,14 @@ fn decode_lmd(
       lit_pos = lit_pos + 1
       k = k + 1
     }
+    // The match stays a byte at a time on purpose. A bulk copy would be valid
+    // only when the source range ends before the destination starts
+    // (`m <= dist`); when they overlap, a match at distance one reads a byte it
+    // wrote on the previous iteration - the RLE behaviour the format relies on -
+    // and a blit would read the source before writing it and produce the wrong
+    // bytes. Splitting the two cases and blitting the safe one was measured and
+    // was slower, because the blit allocates a temporary per match and most
+    // matches are short.
     let mut j = 0
     while j < m {
       written.push(written[written.length() - dist])
@@ -757,11 +768,12 @@ fn decode_lmd(
   }
   // Only this block's bytes: the history belongs to the caller and is already
   // in its buffer.
-  let fresh : Array[Byte] = []
-  for i in base..<written.length() {
-    fresh.push(written[i])
-  }
-  Bytes::from_array(fresh)
+  //
+  // Sliced and copied in one go for the same reason the history was: this is
+  // the tail of the block's output, which grows with the block, and a byte loop
+  // copies it once per element plus once per slice operation.
+  let range = written[base:written.length()]
+  Bytes::from_array(range.to_owned())
 }
 
 ///|
