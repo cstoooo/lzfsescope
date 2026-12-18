@@ -19,6 +19,12 @@
 /// reading a stream it did not write needs to tell a truncated file from a
 /// malformed one, and a test asserting "this input is refused" is only
 /// meaningful if it can say why.
+///
+/// Every block type both formats define is implemented, so there is no
+/// `Unsupported` variant. There was one while `bvx1` was unimplemented, and it
+/// is gone rather than kept for a reader that might want to tell "legal but
+/// unhandled" from "invalid": nothing now raises it, and a variant no code path
+/// constructs is a claim about the library that is not true.
 pub suberror DecodeError {
   /// A header or a checksum did not match what the format requires.
   BadMagic(magic~ : Int32)
@@ -26,8 +32,6 @@ pub suberror DecodeError {
   OutOfBounds(what~ : String, offset~ : Int64, size~ : Int64, limit~ : Int64)
   /// The stream is structurally valid but its content is not.
   Corrupt(what~ : String, detail~ : String)
-  /// A value the format defines but this decoder does not implement.
-  Unsupported(what~ : String)
   /// A length or distance outside the range the format allows.
   BadValue(field~ : String, value~ : Int64)
   /// The output would exceed the size the caller declared.
@@ -43,7 +47,6 @@ pub fn DecodeError::to_string(self : DecodeError) -> String {
     OutOfBounds(what~, offset~, size~, limit~) =>
       "\{what}: [\{offset}, \{offset} + \{size}) is outside the readable range ending at \{limit}"
     Corrupt(what~, detail~) => "\{what}: \{detail}"
-    Unsupported(what~) => "unsupported: \{what}"
     BadValue(field~, value~) => "\{field}: value \{value} is out of range"
     OutputOverflow(written~, limit~) =>
       "output: \{written} bytes written against a limit of \{limit}"

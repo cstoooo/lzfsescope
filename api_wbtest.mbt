@@ -147,23 +147,25 @@ test "reject: an undefined block magic" {
 }
 
 ///|
-/// `bvx1` is reported as unsupported rather than decoded wrongly.
+/// A `bvx1` block that stops inside its own header is refused by offset.
 ///
-/// The block is legal and this decoder does not implement it. Returning
-/// anything other than an error would be worse than failing: the caller would
-/// get bytes that came from a misreading of the table encoding.
-test "reject: a bvx1 block is unsupported, not corrupt" {
+/// `bvx1` is a legal block type - the same block as `bvx2` with the frequency
+/// tables written out as integers instead of compressed - and this decoder now
+/// reads it. So the error for a truncated one has to be the truncation, naming
+/// where the reader ran out, and not a refusal to handle the block kind at all.
+/// A decoder that still rejected `bvx1` outright would pass a test asserting
+/// "some error", which is why this names the field and the range.
+test "reject: a truncated bvx1 header" {
+  // The magic and one four-byte field: the reader wants 786 bytes of header and
+  // the file holds 8.
   let r = try {
     let _ = decode(b"bvx1\x00\x00\x00\x00")
     "decoded it anyway"
   } catch {
     e => e.to_string()
   }
-  // The variant, the word `unsupported`, and the block kind - all three, so
-  // that a decoder which started raising `Corrupt` for `bvx1` would fail here
-  // rather than pass on the shared word.
   assert_eq(
-    r, "unsupported: lzfse: bvx1 blocks (uncompressed frequency tables)",
+    r, "lzfse: bvx1 payload length: [8, 8 + 1) is outside the readable range ending at 8",
   )
 }
 
@@ -190,10 +192,6 @@ test "errors: each variant renders its detail" {
   assert_eq(
     Corrupt(what="lzvn: opcode", detail="0x70 at byte 0").to_string(),
     "lzvn: opcode: 0x70 at byte 0",
-  )
-  assert_eq(
-    Unsupported(what="lzfse: bvx1 blocks").to_string(),
-    "unsupported: lzfse: bvx1 blocks",
   )
   assert_eq(
     BadValue(field="fse: literal state", value=-1L).to_string(),

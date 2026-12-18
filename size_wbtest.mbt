@@ -189,7 +189,7 @@ test "reject: a bvx2 block that declares more than it produces" {
   // finds the count short. That is the shape of the error worth having: it
   // names both numbers, so the reader sees which field is the liar.
   assert_eq(
-    r, "lzfse: bvx2 block: describes 2147483647 bytes and decoded to 10000",
+    r, "lzfse: entropy-coded block: describes 2147483647 bytes and decoded to 10000",
   )
   // And the two functions now agree that this stream is not to be trusted.
   let n = stream_size(src) catch { e => fail(e.to_string()) }

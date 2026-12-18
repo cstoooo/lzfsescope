@@ -26,13 +26,23 @@ chooses between them per block, and a decoder has to read all four:
 | `bvx-` | bytes stored as they are                            | done   |
 | `bvxn` | LZVN instructions                                   | done   |
 | `bvx2` | FSE-coded, with the frequency tables themselves coded | done   |
-| `bvx1` | FSE-coded, with the frequency tables written out raw  | not decoded |
+| `bvx1` | FSE-coded, with the frequency tables written out raw  | done   |
 
-`bvx1` is the format's escape hatch: the encoder writes it when compressing the
-tables would not pay for itself, which in practice means blocks of a few
-kilobytes. Apple's own decoder handles it. Nothing in the sweep described below
-reached one, so it is unimplemented rather than broken, and `inspect` reports a
-`bvx1` block as unsupported instead of decoding it wrongly.
+`bvx1` and `bvx2` are the same block with two header layouts. `bvx2` packs the
+counts and states into three 64-bit words and compresses the frequency tables;
+`bvx1` writes the fields as plain integers, which costs 770 bytes of header but
+needs no table decoder. Everything after the header - the two FSE payloads, the
+states, the table construction - is identical, and the reference decoder
+converts a `bvx2` header into a `bvx1` one so it can have a single code path.
+
+The reference *encoder* never writes a `bvx1` block: it builds the uncompressed
+header in memory and compresses it, which is what `bvx2` is. So no file
+`lzfse` produces contains one, and the format's own escape hatch - blocks of a
+few kilobytes, where the table encoding does not pay for itself - is unimplemented
+in the encoder rather than in the decoder. The block is legal, Apple's decoder
+reads it, and reading only the files Apple ships would not have found it. The
+test for it converts real `bvx2` blocks into `bvx1` blocks and requires both to
+decode to identical bytes.
 
 ## The Apple Archive container
 

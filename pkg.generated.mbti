@@ -20,6 +20,8 @@ pub const L_STATES : Int32 = 64
 
 pub const M_STATES : Int32 = 64
 
+pub const V1_HEADER_SIZE : Int64 = 770
+
 pub fn aar_decode(Bytes) -> Bytes raise DecodeError
 
 pub fn aar_index(Bytes) -> AarIndex raise DecodeError
@@ -41,7 +43,6 @@ pub suberror DecodeError {
   BadMagic(magic~ : Int32)
   OutOfBounds(what~ : String, offset~ : Int64, size~ : Int64, limit~ : Int64)
   Corrupt(what~ : String, detail~ : String)
-  Unsupported(what~ : String)
   BadValue(field~ : String, value~ : Int64)
   OutputOverflow(written~ : Int64, limit~ : Int64)
 }

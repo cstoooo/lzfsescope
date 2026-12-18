@@ -101,6 +101,36 @@ fn Cursor::size32(self : Cursor, what : String) -> Int64 raise DecodeError {
 }
 
 ///|
+/// Reads a little-endian signed 32-bit value.
+///
+/// Used for the two bit counts in a `bvx1` header, which are `int32_t` and are
+/// negative by design: a block whose final accumulator holds fewer than seven
+/// bits stores `-7`..`0` there, the same bias `bvx2` packs into three bits.
+fn Cursor::i32(self : Cursor, what : String) -> Int32 raise DecodeError {
+  let mut v = 0
+  let mut i = 0
+  while i < 4 {
+    v = v | (self.byte(what) << (8 * i))
+    i = i + 1
+  }
+  v
+}
+
+///|
+/// Reads a little-endian unsigned 16-bit value.
+///
+/// The states and frequency counts in a `bvx1` header are `uint16_t`, and the
+/// format allows a frequency up to the state count of its table - 1024 for the
+/// literal table - so the sign bit is never set. Reading them as unsigned is
+/// still the right thing: a corrupt file that does set it should reach the
+/// frequency check as 65535 and fail it, not arrive as -1 and pass a sum.
+fn Cursor::u16(self : Cursor, what : String) -> Int32 raise DecodeError {
+  let lo = self.byte(what)
+  let hi = self.byte(what)
+  (hi << 8) | lo
+}
+
+///|
 /// Reads a little-endian 64-bit value.
 fn Cursor::u64(self : Cursor, what : String) -> Int64 raise DecodeError {
   let mut lo = 0
@@ -197,21 +227,25 @@ pub fn decode(src : Bytes) -> Bytes raise DecodeError {
       out.write_bytesview(decode_lzvn_block(body, n_raw))
       continue
     }
-    if magic == BLOCK_V2 {
-      // A `bvx2` block always starts its own match history: the encoder resets
-      // the distance every time it switches to the entropy-coded form, so a
-      // match in this block cannot reach past the start of the block.
-      // `decode_v2` is given the bytes written so far only so that a match
-      // that reaches back over the boundary can be reported as the corruption
-      // it is, rather than silently producing bytes from the previous block.
-      let block = decode_v2(cur, out.to_bytes())
+    if magic == BLOCK_V2 || magic == BLOCK_V1 {
+      // An entropy-coded block always starts its own match history: the encoder
+      // resets the distance every time it switches to this form, so a match in
+      // this block cannot reach past the start of the block. The decoder is
+      // given the bytes written so far only so that a match that reaches back
+      // over the boundary can be reported as the corruption it is, rather than
+      // silently producing bytes from the previous block.
+      //
+      // `bvx1` and `bvx2` differ only in how the header is written, so the two
+      // readers produce one `LzfseBlock` and everything after it is shared.
+      let header = if magic == BLOCK_V2 {
+        // The history argument is read in `decode_entropy_block`.
+        read_v2_header(cur)
+      } else {
+        read_v1_header(cur)
+      }
+      let block = decode_entropy_block(cur, out.to_bytes(), header)
       out.write_bytesview(block)
       continue
-    }
-    if magic == BLOCK_V1 {
-      raise Unsupported(
-        what="lzfse: bvx1 blocks (uncompressed frequency tables)",
-      )
     }
     raise Corrupt(
       what="lzfse: block magic",
@@ -238,20 +272,107 @@ fn decode_lzvn_block(body : Bytes, n_raw : Int64) -> Bytes raise DecodeError {
 }
 
 ///|
-/// Decodes one `bvx2` block.
+/// One entropy-coded block's header, in the form both versions share.
 ///
-/// Everything is in the block header: the output size, the sizes of the two
-/// payloads, the four literal states and the three match states, and the
-/// frequency tables. The tables are themselves compressed, which is what makes
-/// a small block worth compressing.
-fn decode_v2(cur : Cursor, history : Bytes) -> Bytes raise DecodeError {
-  // The block's output length is checked against what the block produces, not
-  // merely skipped. The LMD stream does produce exactly the matches and
-  // literals the header describes, but the header describes those *and* an
-  // output size, and the two can disagree: a block declaring 0x7FFFFFFF bytes
-  // and producing ten thousand decoded without complaint, and `stream_size`
-  // reported two gigabytes for it. A declared length is a contract like any
-  // other, and this is where it is checkable.
+/// `bvx1` writes these fields as a structure of 32-bit and 16-bit integers;
+/// `bvx2` packs the same fields into three 64-bit words and compresses the
+/// frequency tables. Everything downstream of the header is identical - the
+/// reference decoder converts a `bvx2` header into a `bvx1` one and then has a
+/// single code path - and this struct is that conversion's result.
+priv struct LzfseBlock {
+  n_raw : Int64
+  n_literals : Int32
+  n_literal_payload : Int64
+  n_matches : Int32
+  literal_bits : Int32
+  literal_state : Array[Int32]
+  n_lmd_payload : Int64
+  lmd_bits : Int32
+  l_state : Int32
+  m_state : Int32
+  d_state : Int32
+  freq : Array[Array[Int32]]
+}
+
+///|
+/// What a `bvx1` header occupies, in bytes, magic included.
+///
+/// The reference structure is laid out as: seven `uint32_t` (magic, raw length,
+/// payload length, literal count, match count, literal payload length, LMD
+/// payload length); then `literal_bits` as `int32_t`; then the four 16-bit
+/// literal states; then `lmd_bits` as `int32_t`; then three 16-bit L/M/D states;
+/// then the four frequency tables, which hold 20, 20, 64 and 256 `uint16_t`.
+///
+/// 770, not a round number: 28 + 4 + 8 + 4 + 6 + 720. Exported because it is a
+/// property of the file format rather than of this reader - the tests that
+/// synthesise a `bvx1` block need it, and deriving it there from the reader's
+/// own accessors would let the two agree while both disagreed with the format.
+pub const V1_HEADER_SIZE : Int64 = 770L
+
+///|
+/// Reads a `bvx1` block's header.
+///
+/// The tables are plain arrays of `uint16_t`, little-endian, so a block is
+/// larger than its `bvx2` equivalent by most of a kilobyte. That is why the
+/// reference *encoder* never writes one: it builds this structure in memory and
+/// compresses it before putting it in the stream. The format defines the block
+/// anyway, and a decoder that refuses it is a decoder that refuses a legal file.
+fn read_v1_header(cur : Cursor) -> LzfseBlock raise DecodeError {
+  // `n_raw_bytes`, `n_payload_bytes` and `n_literals`. The middle one is the sum
+  // of the two payload lengths below and is not read again.
+  let n_raw = cur.size32("lzfse: bvx1 raw length")
+  ignore(cur.size32("lzfse: bvx1 payload length"))
+  let n_literal_bytes = cur.size32("lzfse: bvx1 literal bytes").to_int()
+  let n_matches = cur.size32("lzfse: bvx1 matches").to_int()
+  let n_literal_payload = cur.size32("lzfse: bvx1 literal payload")
+  let n_lmd_payload = cur.size32("lzfse: bvx1 lmd payload")
+  ignore(n_literal_bytes)
+  let literal_bits = cur.i32("lzfse: bvx1 literal bits")
+  let literal_state : Array[Int32] = [
+    cur.u16("lzfse: bvx1 literal state 0"),
+    cur.u16("lzfse: bvx1 literal state 1"),
+    cur.u16("lzfse: bvx1 literal state 2"),
+    cur.u16("lzfse: bvx1 literal state 3"),
+  ]
+  let lmd_bits = cur.i32("lzfse: bvx1 lmd bits")
+  let l_state = cur.u16("lzfse: bvx1 l state")
+  let m_state = cur.u16("lzfse: bvx1 m state")
+  let d_state = cur.u16("lzfse: bvx1 d state")
+  let freq : Array[Array[Int32]] = []
+  for n_symbols in [20, 20, 64, 256] {
+    let table : Array[Int32] = []
+    for _ in 0..<n_symbols {
+      table.push(cur.u16("lzfse: bvx1 frequency"))
+    }
+    freq.push(table)
+  }
+  // The same table checks the reference applies to a decoded `bvx2` header.
+  // A `bvx1` reader has the counts in hand and could add them up while reading
+  // them, but doing it here means one implementation checks both versions.
+  check_frequencies(freq)
+  LzfseBlock::{
+    n_raw,
+    n_literals: n_literal_bytes,
+    n_literal_payload,
+    n_matches,
+    literal_bits,
+    literal_state,
+    n_lmd_payload,
+    lmd_bits,
+    l_state,
+    m_state,
+    d_state,
+    freq,
+  }
+}
+
+///|
+/// Reads a `bvx2` block's header.
+///
+/// The packed layout is described at `decode_v1` in the reference; the short
+/// version is that every field is a fixed width at a fixed bit offset, and only
+/// the frequency tables vary in length, which is what `header_size` is for.
+fn read_v2_header(cur : Cursor) -> LzfseBlock raise DecodeError {
   let n_raw = cur.size32("lzfse: bvx2 raw length")
   let v0 = cur.u64("lzfse: bvx2 packed field 0")
   let v1 = cur.u64("lzfse: bvx2 packed field 1")
@@ -259,8 +380,8 @@ fn decode_v2(cur : Cursor, history : Bytes) -> Bytes raise DecodeError {
   let n_literals = field_of(v0, 0, 20)
   let n_literal_payload = field_of(v0, 20, 20)
   let n_matches = field_of(v0, 40, 20)
-  // The three-bit fields are stored biased by seven, so that the widest
-  // negative value is representable. See `lzfse_decode_v1`.
+  // The three-bit fields are stored biased by seven, so that the widest negative
+  // value is representable.
   let literal_bits = field_of(v0, 60, 3) - 7
   let literal_state : Array[Int32] = [
     field_of(v1, 0, 10),
@@ -280,10 +401,7 @@ fn decode_v2(cur : Cursor, history : Bytes) -> Bytes raise DecodeError {
       detail="declares \{header_size} bytes, which cannot hold its own fields",
     )
   }
-  // The frequency tables run from just past the fixed fields to `header_size`.
-  // They are read as a bit stream, and they are the only part of the header
-  // whose length varies.
-  // `header_size` counts from the block's magic. `decode` consumed the magic
+  // `header_size` counts from the block's magic. The caller consumed the magic
   // and this function consumed the 4-byte raw length plus the 24 packed bytes,
   // so 32 of it are already behind the cursor.
   let freq_bytes = cur.take(
@@ -291,46 +409,74 @@ fn decode_v2(cur : Cursor, history : Bytes) -> Bytes raise DecodeError {
     "lzfse: bvx2 frequency tables",
   )
   let freq = decode_frequency_tables(freq_bytes)
-  // A block whose literals are all one symbol needs no literal payload at
-  // all: that symbol fills the state table, every `k` is zero, and decoding
-  // reads nothing. It is rare, and real - a 4096-byte block in
-  // `TipsSpotlightHandler` is exactly this shape - so the test is not "the
-  // payload is empty" but "the payload is too short for the bits the states
-  // will actually ask for", which is checked by the bit stream itself.
-  let literal_payload = cur.take(
-    n_literal_payload.to_int64(),
-    "lzfse: bvx2 literals",
-  )
-  let lmd_payload = cur.take(n_lmd_payload.to_int64(), "lzfse: bvx2 lmd")
-  // An FSE payload of a couple of bytes cannot hold the initial accumulator,
-  // let alone a whole block's states. A stream whose payloads are that short
-  // is a block magic that happened to occur inside other data, and saying so
-  // is more useful than a bit-stream error two layers down.
-
-  let literals = decode_literals(
-    literal_payload,
+  LzfseBlock::{
+    n_raw,
     n_literals,
+    n_literal_payload: n_literal_payload.to_int64(),
+    n_matches,
     literal_bits,
     literal_state,
-    freq[3],
-  )
-  let block = decode_lmd(
-    lmd_payload,
-    n_matches,
+    n_lmd_payload: n_lmd_payload.to_int64(),
     lmd_bits,
     l_state,
     m_state,
     d_state,
-    freq[0],
-    freq[1],
-    freq[2],
+    freq,
+  }
+}
+
+///|
+/// Decodes one entropy-coded block, whichever version its header was written in.
+///
+/// The two versions differ only in how the header is laid out. Once the fields
+/// are in hand the payloads are the same two byte runs and the same FSE state
+/// machine, which is why this takes a parsed header rather than a cursor: the
+/// block cannot decode differently for having said its counts in a wider field.
+fn decode_entropy_block(
+  cur : Cursor,
+  history : Bytes,
+  header : LzfseBlock,
+) -> Bytes raise DecodeError {
+  // A block whose literals are all one symbol needs no literal payload at all:
+  // that symbol fills the state table, every `k` is zero, and decoding reads
+  // nothing. It is rare, and real - a 4096-byte block in `TipsSpotlightHandler`
+  // is exactly this shape - so the test is not "the payload is empty" but "the
+  // payload is too short for the bits the states will actually ask for", which
+  // is checked by the bit stream itself.
+  let literal_payload = cur.take(
+    header.n_literal_payload,
+    "lzfse: bvx2 literals",
+  )
+  let lmd_payload = cur.take(header.n_lmd_payload, "lzfse: bvx2 lmd")
+  let literals = decode_literals(
+    literal_payload,
+    header.n_literals,
+    header.literal_bits,
+    header.literal_state,
+    header.freq[3],
+  )
+  let block = decode_lmd(
+    lmd_payload,
+    header.n_matches,
+    header.lmd_bits,
+    header.l_state,
+    header.m_state,
+    header.d_state,
+    header.freq[0],
+    header.freq[1],
+    header.freq[2],
     literals,
     history,
   )
-  if block.length().to_int64() != n_raw {
+  // The header carries its output size as well as the counts that determine it,
+  // and the two can disagree: a block declaring 0x7FFFFFFF bytes and producing
+  // ten thousand decoded without complaint, while `stream_size` reported two
+  // gigabytes for it. A declared length is a contract like any other, and this
+  // is the one place it can be checked.
+  if block.length().to_int64() != header.n_raw {
     raise Corrupt(
-      what="lzfse: bvx2 block",
-      detail="describes \{n_raw} bytes and decoded to \{block.length()}",
+      what="lzfse: entropy-coded block",
+      detail="describes \{header.n_raw} bytes and decoded to \{block.length()}",
     )
   }
   block
@@ -354,7 +500,6 @@ fn decode_frequency_tables(
   src : Bytes,
 ) -> Array[Array[Int32]] raise DecodeError {
   let out : Array[Array[Int32]] = [[], [], [], []]
-  let sizes : Array[Int32] = [L_STATES, M_STATES, D_STATES, LITERAL_STATES]
   // Each table has as many symbols as the format defines, not as many as its
   // state count: the literal table is 256 symbols sharing 1024 states.
   let symbols : Array[Int32] = [20, 20, 64, 256]
@@ -367,18 +512,9 @@ fn decode_frequency_tables(
       let v = acc.read_value()
       table.push(v)
     }
-    let mut sum = 0
-    for v in table {
-      sum = sum + v
-    }
-    if sum != sizes[t] {
-      raise Corrupt(
-        what="lzfse: frequency table",
-        detail="table \{t} sums to \{sum}, the format needs \{sizes[t]}",
-      )
-    }
     out[t] = table
   }
+  check_frequencies(out)
   // A table can end with up to a byte of slack: the reader fills the
   // accumulator in whole bytes and stops a byte early when the last value does
   // not need a full one. What matters is that no *whole byte* is left unread,
@@ -390,6 +526,41 @@ fn decode_frequency_tables(
     )
   }
   out
+}
+
+///|
+/// Checks that each frequency table fills its state space exactly.
+///
+/// A table's counts must sum to the number of states its stream has, because the
+/// FSE table builder allocates states in proportion to the counts and has nowhere
+/// to put a leftover. Both block versions carry these four tables - a `bvx2` one
+/// compressed into its header, a `bvx1` one as plain integers - so the check
+/// lives apart from either reader and both call it.
+///
+/// The reference does the same thing in `fse_check_freq`, called from
+/// `lzfse_check_block_header_v1`, which runs after either header has been
+/// decoded.
+fn check_frequencies(freq : Array[Array[Int32]]) -> Unit raise DecodeError {
+  let sizes : Array[Int32] = [L_STATES, M_STATES, D_STATES, LITERAL_STATES]
+  let names : Array[String] = ["l", "m", "d", "literal"]
+  for t in 0..<4 {
+    let mut sum = 0
+    for v in freq[t] {
+      if v < 0 {
+        raise Corrupt(
+          what="lzfse: frequency table",
+          detail="\{names[t]} holds \{v}, which is not a count",
+        )
+      }
+      sum = sum + v
+    }
+    if sum != sizes[t] {
+      raise Corrupt(
+        what="lzfse: frequency table",
+        detail="\{names[t]} sums to \{sum}, the format needs \{sizes[t]}",
+      )
+    }
+  }
 }
 
 ///|
@@ -629,24 +800,20 @@ pub fn stream_size(src : Bytes) -> Int64 raise DecodeError {
       let n_payload = cur.size32("lzfse: bvxn payload length")
       total = total + n_raw
       ignore(cur.take(n_payload, "lzfse: bvxn body"))
-    } else if magic == BLOCK_V2 {
+    } else if magic == BLOCK_V2 || magic == BLOCK_V1 {
       // The entropy-coded form is the common case, so leaving it out made
       // `stream_size` refuse most real streams while `decode` read them
-      // happily. Every field needed to skip the block is in its header.
-      let n_raw = cur.size32("lzfse: bvx2 raw length")
-      let v0 = cur.u64("lzfse: bvx2 field 0")
-      let v1 = cur.u64("lzfse: bvx2 field 1")
-      let v2 = cur.u64("lzfse: bvx2 field 2")
-      let header_size = field_of(v2, 0, 32)
-      total = total + n_raw
-      ignore(cur.take((header_size - 32).to_int64(), "lzfse: bvx2 tables"))
-      ignore(cur.take(field_of(v0, 20, 20).to_int64(), "lzfse: bvx2 literals"))
-      ignore(cur.take(field_of(v1, 40, 20).to_int64(), "lzfse: bvx2 lmd"))
-    } else if magic == BLOCK_V1 {
-      // The size is still in the header even though the block cannot be
-      // decoded, so the sum is right and the refusal is about the block's
-      // contents rather than about this function.
-      raise Unsupported(what="lzfse: stream_size for bvx1 blocks")
+      // happily. Every field needed to skip the block is in its header, and
+      // both versions skip the same way once the header has been read: the
+      // two payloads are the last two things in the block either way.
+      let header = if magic == BLOCK_V2 {
+        read_v2_header(cur)
+      } else {
+        read_v1_header(cur)
+      }
+      total = total + header.n_raw
+      ignore(cur.take(header.n_literal_payload, "lzfse: bvx2 literals"))
+      ignore(cur.take(header.n_lmd_payload, "lzfse: bvx2 lmd"))
     } else {
       raise Corrupt(
         what="lzfse: block magic",
@@ -693,25 +860,21 @@ pub fn inspect(src : Bytes) -> String raise DecodeError {
         "block \{blocks - 1}: lzvn, \{n_raw} bytes from \{n_payload} encoded\n",
       )
       ignore(cur.take(n_payload, "lzfse: bvxn body"))
-    } else if magic == BLOCK_V2 {
-      let n_raw = cur.size32("lzfse: bvx2 raw length")
-      let v0 = cur.u64("lzfse: bvx2 field 0")
-      let v1 = cur.u64("lzfse: bvx2 field 1")
-      let v2 = cur.u64("lzfse: bvx2 field 2")
-      let header_size = field_of(v2, 0, 32)
-      let n_literal_payload = field_of(v0, 20, 20)
-      let n_lmd_payload = field_of(v1, 40, 20)
-      let n_literals = field_of(v0, 0, 20)
-      let n_matches = field_of(v0, 40, 20)
-      total = total + n_raw
+    } else if magic == BLOCK_V2 || magic == BLOCK_V1 {
+      let header = if magic == BLOCK_V2 {
+        read_v2_header(cur)
+      } else {
+        read_v1_header(cur)
+      }
+      total = total + header.n_raw
+      // The two versions are told apart by their magic and by nothing else a
+      // reader of the report cares about, so the line is shared. The `bvx1`
+      // block would otherwise need its own wording for the same numbers.
       out.write_string(
-        "block \{blocks - 1}: entropy-coded, \{n_raw} bytes, \{n_literals} literals across \{n_matches} matches\n",
+        "block \{blocks - 1}: entropy-coded, \{header.n_raw} bytes, \{header.n_literals} literals across \{header.n_matches} matches\n",
       )
-      ignore(cur.take((header_size - 32).to_int64(), "lzfse: bvx2 tables"))
-      ignore(cur.take(n_literal_payload.to_int64(), "lzfse: bvx2 literals"))
-      ignore(cur.take(n_lmd_payload.to_int64(), "lzfse: bvx2 lmd"))
-    } else if magic == BLOCK_V1 {
-      raise Unsupported(what="lzfse: bvx1 blocks")
+      ignore(cur.take(header.n_literal_payload, "lzfse: bvx2 literals"))
+      ignore(cur.take(header.n_lmd_payload, "lzfse: bvx2 lmd"))
     } else {
       raise Corrupt(
         what="lzfse: block magic",

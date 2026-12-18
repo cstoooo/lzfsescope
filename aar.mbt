@@ -218,8 +218,13 @@ pub fn aar_decode(src : Bytes) -> Bytes raise DecodeError {
   let mut i = 0
   while i < index.blocks.length() {
     let block = index.blocks[i]
+    // The slice is taken with `Bytes`' own range, which is checked, rather than
+    // by narrowing the sizes to `Int` and adding. `aar_index` has already
+    // guaranteed that `offset + size` is inside the file, so the check cannot
+    // fire here; writing it this way means a future change to that guarantee
+    // produces an out-of-range error instead of a wrapped index.
     let start = block.offset.to_int()
-    let end = start + block.size.to_int()
+    let end = (block.offset + block.size).to_int()
     let payload = src[start:end].to_owned()
     let plain = if block.compressed {
       // A compressed block's payload is one complete LZFSE stream, ending in

@@ -26,29 +26,6 @@ fn le64b(b : Array[Byte], v : Int64) -> Unit {
 }
 
 ///|
-/// Builds one `bvx2` block from field values rather than from a file.
-///
-/// The three packed 64-bit words are laid out by the caller, so a test can put
-/// a value in a field that no encoder would ever produce - a literal count of
-/// zero, a state of 1023 in a 1024-state table - and read back what the decoder
-/// made of it. `inspect` stops after the header, so the tables and payloads can
-/// be left empty: what is under test is the unpacking, not the entropy.
-fn bvx2_block(n_raw : Int32, v0 : Int64, v1 : Int64, v2 : Int64) -> Bytes {
-  let b : Array[Byte] = []
-  for v in [0x62, 0x76, 0x78, 0x32] {
-    b.push(v.to_byte()) // 'bvx2'
-  }
-  le32b(b, n_raw)
-  le64b(b, v0)
-  le64b(b, v1)
-  le64b(b, v2)
-  for v in [0x62, 0x76, 0x78, 0x24] {
-    b.push(v.to_byte()) // 'bvx$'
-  }
-  Bytes::from_array(b)
-}
-
-///|
 /// A `bvx-` block produces its bytes verbatim.
 ///
 /// The raw form is what the encoder writes for incompressible input, and it is
@@ -159,27 +136,48 @@ test "lzfse: a bvx2 block's header fields agree with its declared size" {
 /// them. A mask one bit too wide or narrow then shows up as a wrong number
 /// rather than as an overrun somewhere else.
 ///
-/// The two payloads are empty and `header_size` is 32, so the block contains
-/// nothing but its header and `inspect` reads exactly what it was given.
+/// The real block, with its three 64-bit words replaced whole. The frequency
+/// tables and payloads are the fixture's own, so the block still parses and the
+/// fields under test are the only numbers this test wrote.
+fn inspect_with_words(
+  n_raw : Int32,
+  v0 : Int64,
+  v1 : Int64,
+  v2 : Int64,
+) -> String raise {
+  let original = read("internal/fixtures/single_bvx2.bin")
+  let b : Array[Byte] = []
+  for i in 0..<4 {
+    b.push(original.at(i)) // 'bvx2'
+  }
+  le32b(b, n_raw)
+  le64b(b, v0)
+  le64b(b, v1)
+  le64b(b, v2)
+  for i in 32..<original.length() {
+    b.push(original.at(i))
+  }
+  inspect(Bytes::from_array(b))
+}
+
+///|
 test "lzfse: each bvx2 header field is read from its own bit offset" {
-  // n_literals = 0xFFFFF (bits 0..20), n_literal_payload = 0 (20..40),
-  // n_matches = 2 (40..60), literal_bits = -7 stored as 0 (60..63).
-  let v0 : Int64 = 0xFFFFFL | (0x00002L << 40)
-  // literal states 1000, 1001, 1002, 1003; n_lmd_payload = 0; lmd_bits = 0
-  // stored as 7.
-  let v1 : Int64 = 1000L |
-    (1001L << 10) |
-    (1002L << 20) |
-    (1003L << 30) |
-    (7L << 60)
-  // header_size = 32 (0..32), l_state = 900, m_state = 901, d_state = 902.
-  let v2 : Int64 = 32L | (900L << 32) | (901L << 42) | (902L << 52)
-  let block = bvx2_block(4096, v0, v1, v2)
-  let report = inspect(block) catch { e => fail(e.to_string()) }
+  // n_literals = 0xFFFFF (bits 0..20), n_literal_payload = the fixture's own
+  // because the payload has to still be there, n_matches = 0x0ABCD (40..60),
+  // literal_bits = -7 stored as 0 (60..63).
+  let original = read("internal/fixtures/single_bvx2.bin")
+  let orig_v0 = word_at(original, 8)
+  let n_literal_payload = (orig_v0 >> 20) & 0xFFFFFL
+  let v0 : Int64 = 0xFFFFFL | (n_literal_payload << 20) | (0x0ABCDL << 40)
+  let v1 : Int64 = word_at(original, 16)
+  let v2 : Int64 = word_at(original, 24)
+  let report = inspect_with_words(10000, v0, v1, v2) catch {
+    e => fail(e.to_string())
+  }
   // The whole line, not a substring of it. `inspect` prints three of the
   // sixteen fields; the other thirteen are what the state test below is for.
   assert_eq(
-    report, "block 0: entropy-coded, 4096 bytes, 1048575 literals across 2 matches\n1 blocks, 4096 bytes decoded\n",
+    report, "block 0: entropy-coded, 10000 bytes, 1048575 literals across 43981 matches\n1 blocks, 10000 bytes decoded\n",
   )
 }
 
@@ -305,4 +303,185 @@ fn word_at(src : Bytes, at : Int32) -> Int64 {
     i = i + 1
   }
   v
+}
+
+///|
+/// Converts a `bvx2` block from a fixture into the equivalent `bvx1` block.
+///
+/// The two are the same block with different headers: `bvx2` packs the fields
+/// into three 64-bit words and compresses the frequency tables, `bvx1` writes
+/// seven 32-bit fields, three bit counts, nine 16-bit states and four tables of
+/// sixteen-bit integers. The payloads are byte-identical and in the same order,
+/// so a conversion is a header rewrite and the two blocks must decode to the
+/// same output.
+///
+/// This is how the `bvx1` path is tested at all. The reference *encoder* never
+/// writes a `bvx1` block - it builds the uncompressed header in memory and
+/// compresses it, which is what `bvx2` is - so no `lzfse`-produced file
+/// anywhere contains one. The format defines it, the reference decoder reads it,
+/// and this is the only way to hand a decoder a valid one.
+fn v1_from_v2(v2 : Bytes) -> Bytes raise {
+  let v0 = word_at(v2, 8)
+  let w1 = word_at(v2, 16)
+  let w2 = word_at(v2, 24)
+  let n_raw = (
+      v2.at(4).to_int() |
+      (v2.at(5).to_int() << 8) |
+      (v2.at(6).to_int() << 16) |
+      (v2.at(7).to_int() << 24)
+    ) &
+    0xFFFF_FFFF
+  let n_literals = ((v0 >> 0) & 0xFFFFFL).to_int()
+  let n_literal_payload = ((v0 >> 20) & 0xFFFFFL).to_int()
+  let n_matches = ((v0 >> 40) & 0xFFFFFL).to_int()
+  let literal_bits = (((v0 >> 60) & 7L) - 7L).to_int()
+  let n_lmd_payload = ((w1 >> 40) & 0xFFFFFL).to_int()
+  let lmd_bits = (((w1 >> 60) & 7L) - 7L).to_int()
+  let header_size = (w2 & 0xFFFF_FFFFL).to_int()
+  let l_state = ((w2 >> 32) & 0x3FFL).to_int()
+  let m_state = ((w2 >> 42) & 0x3FFL).to_int()
+  let d_state = ((w2 >> 52) & 0x3FFL).to_int()
+  // The tables have to be decompressed to be written out, and that needs the
+  // same reader the decoder uses. Copying its result here is what makes this a
+  // conversion rather than a second implementation.
+  let freq = decode_frequency_tables(v2[32:header_size].to_owned()) catch {
+    e => fail("conversion: \{e.to_string()}")
+  }
+  let b : Array[Byte] = []
+  for v in [0x62, 0x76, 0x78, 0x31] {
+    b.push(v.to_byte()) // 'bvx1'
+  }
+  le32b(b, n_raw)
+  le32b(b, n_literal_payload + n_lmd_payload) // n_payload_bytes
+  le32b(b, n_literals)
+  le32b(b, n_matches)
+  le32b(b, n_literal_payload)
+  le32b(b, n_lmd_payload)
+  le32b(b, literal_bits)
+  for k in 0..<4 {
+    let s = ((w1 >> (10 * k)) & 0x3FFL).to_int()
+    b.push((s & 0xFF).to_byte())
+    b.push(((s >> 8) & 0xFF).to_byte())
+  }
+  le32b(b, lmd_bits)
+  for s in [l_state, m_state, d_state] {
+    b.push((s & 0xFF).to_byte())
+    b.push(((s >> 8) & 0xFF).to_byte())
+  }
+  for table in freq {
+    for value in table {
+      b.push((value & 0xFF).to_byte())
+      b.push(((value >> 8) & 0xFF).to_byte())
+    }
+  }
+  if b.length().to_int64() != V1_HEADER_SIZE {
+    fail(
+      "conversion wrote \{b.length()} header bytes, the format defines \{V1_HEADER_SIZE}",
+    )
+  }
+  // The payloads, unchanged and in the same order.
+  for i in header_size..<v2.length() {
+    b.push(v2.at(i))
+  }
+  Bytes::from_array(b)
+}
+
+///|
+/// A `bvx1` block decodes to what the same block decodes to as a `bvx2`.
+///
+/// The block type is legal, this decoder used to refuse it, and no file Apple
+/// ships contains one, so nothing before this test could tell whether the
+/// implementation was right. Converting a real block is the whole test: the
+/// payloads are the same bytes, so any difference in the output is a difference
+/// in how the header was read.
+///
+/// The two are compared byte for byte against each other *and* against the
+/// committed plaintext, because two readers agreeing on a wrong answer is
+/// exactly what a shared code path with a bad field would produce.
+test "lzfse: a bvx1 block decodes the same as the bvx2 it came from" {
+  let original = read("internal/fixtures/single_bvx2.bin")
+  let want = read("internal/fixtures/text10k.raw")
+  let as_v2 = decode(original) catch { e => fail("v2: \{e.to_string()}") }
+  let v1_block = v1_from_v2(original)
+  let as_v1 = decode(v1_block) catch { e => fail("v1: \{e.to_string()}") }
+  assert_eq(as_v1.length(), want.length())
+  assert_eq(as_v1.length(), as_v2.length())
+  let mut i = 0
+  while i < want.length() {
+    if as_v1.at(i) != want.at(i) {
+      fail(
+        "byte \{i}: bvx1 gives 0x\{hex(as_v1.at(i).to_int())}, plaintext has 0x\{hex(want.at(i).to_int())}",
+      )
+    }
+    if as_v1.at(i) != as_v2.at(i) {
+      fail("byte \{i}: the two block versions disagree")
+    }
+    i = i + 1
+  }
+}
+
+///|
+/// The same conversion on a stream of several blocks, and the sizes agree.
+///
+/// One block proves the header fields are read. A stream proves the cursor is
+/// left in the right place afterwards: `bvx1` and `bvx2` headers are different
+/// lengths, so a reader that consumed the wrong number of bytes would lose
+/// alignment and fail on the *next* block rather than on this one.
+test "lzfse: a multi-block stream converts to bvx1 block by block" {
+  let original = read("internal/fixtures/noise100k.lzfse")
+  // Walk the stream, converting each `bvx2` block and copying everything else
+  // through unchanged.
+  let out : Array[Byte] = []
+  let mut pos = 0
+  let mut converted = 0
+  while pos < original.length() {
+    if original.length() - pos < 4 {
+      fail(
+        "the walk left \{original.length() - pos} bytes at \{pos}, which is not a block",
+      )
+    }
+    let magic = original.at(pos).to_int() |
+      (original.at(pos + 1).to_int() << 8) |
+      (original.at(pos + 2).to_int() << 16) |
+      (original.at(pos + 3).to_int() << 24)
+    if magic == 0x32787662 {
+      // 'bvx2': find its extent from its own header, then convert it.
+      let w2 = word_at(original, pos + 24)
+      let header_size = (w2 & 0xFFFF_FFFFL).to_int()
+      let n_literal = ((word_at(original, pos + 8) >> 20) & 0xFFFFFL).to_int()
+      let n_lmd = ((word_at(original, pos + 16) >> 40) & 0xFFFFFL).to_int()
+      let end = pos + header_size + n_literal + n_lmd
+      let block = v1_from_v2(original[pos:end].to_owned())
+      for x in block {
+        out.push(x)
+      }
+      converted = converted + 1
+      pos = end
+    } else if magic == 0x24787662 {
+      // 'bvx$': the end marker, and the last thing in the stream.
+      for i in pos..<original.length() {
+        out.push(original.at(i))
+      }
+      pos = original.length()
+    } else {
+      fail(
+        "block at \{pos} has magic 0x\{hex(magic)}, which this walker does not handle; add it or use a fixture of bvx2 blocks only",
+      )
+    }
+  }
+  if converted < 3 {
+    fail("expected several bvx2 blocks in this fixture, converted \{converted}")
+  }
+  let got = decode(Bytes::from_array(out)) catch {
+    e => fail("converted stream: \{e.to_string()}")
+  }
+  let want = read("internal/fixtures/noise100k.raw")
+  assert_eq(got.length(), want.length())
+  let mut i = 0
+  while i < want.length() {
+    if got.at(i) != want.at(i) {
+      fail("byte \{i} of \{want.length()} differs")
+    }
+    i = i + 1
+  }
 }

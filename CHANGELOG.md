@@ -1,5 +1,42 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **`bvx1` blocks, which were refused before.** The format defines four block
+  kinds and this decoder read three of them, raising `Unsupported` for the
+  fourth. That was the one gap between "decodes Apple's files" and "decodes the
+  format", and it was the wrong side of the line: `bvx1` is a legal block that
+  Apple's own decoder reads, and a format decoder that takes the position that
+  no shipped file contains one is a decoder that has stopped reading the format.
+
+  The block is `bvx2` with a different header. `bvx2` packs the counts and
+  states into three 64-bit words and compresses the frequency tables; `bvx1`
+  writes seven 32-bit fields, three bit counts, nine 16-bit states and four
+  tables of sixteen-bit integers, which is 770 bytes of header and needs no
+  table decoder. Everything after the header is the same, so the two readers
+  produce one `LzfseBlock` and a single `decode_entropy_block` consumes it -
+  which is also what the reference does, by converting a `bvx2` header into a
+  `bvx1` one.
+
+  Testing it needed a `bvx1` block, and no `lzfse`-produced file has one: the
+  reference encoder builds the uncompressed header in memory and compresses it,
+  so it only ever emits `bvx2`. The test converts real `bvx2` blocks into `bvx1`
+  blocks - decompressing the tables and writing them out - and requires both to
+  decode to identical bytes, and to the committed plaintext. Four mutations of
+  the new header reader each fail it.
+
+  `DecodeError::Unsupported` is gone with it. Nothing constructs it any more,
+  and a variant no code path raises is a claim about the library that is not
+  true.
+
+### Verification
+
+- 64 tests, native and wasm, `moon check --deny-warn` clean.
+- 9 generated fixtures still match Apple's decoder byte for byte.
+- Every `.car` on this machine, 1,140 files, cross-checked stream by stream.
+
 ## 0.1.3
 
 ### Fixed
