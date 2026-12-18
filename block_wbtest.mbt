@@ -164,13 +164,19 @@ fn inspect_with_words(
 /// or too narrow then shows up as a wrong number rather than as an overrun
 /// somewhere else.
 test "lzfse: each bvx2 header field is read from its own bit offset" {
-  // n_literals = 0xFFFFF (bits 0..20), n_literal_payload = the fixture's own
-  // because the payload has to still be there, n_matches = 0x0ABCD (40..60),
-  // literal_bits = -7 stored as 0 (60..63).
+  // Three numbers that appear nowhere else in this header, and that are legal:
+  // both counts are capped by the format, so the distinctive values have to be
+  // under the cap. 39999 is the largest legal literal count and 9999 the
+  // largest legal match count, and neither equals the fixture's 240 or 189.
+  //
+  //   n_literals = 39999 (bits 0..20)
+  //   n_literal_payload = the fixture's own, because the payload has to still
+  //   be there (bits 20..40)
+  //   n_matches = 9999 (40..60), literal_bits = -7 stored as 0 (60..63)
   let original = read("internal/fixtures/single_bvx2.bin")
   let orig_v0 = word_at(original, 8)
   let n_literal_payload = (orig_v0 >> 20) & 0xFFFFFL
-  let v0 : Int64 = 0xFFFFFL | (n_literal_payload << 20) | (0x0ABCDL << 40)
+  let v0 : Int64 = 39999L | (n_literal_payload << 20) | (9999L << 40)
   let v1 : Int64 = word_at(original, 16)
   let v2 : Int64 = word_at(original, 24)
   let report = inspect_with_words(10000, v0, v1, v2) catch {
@@ -179,7 +185,7 @@ test "lzfse: each bvx2 header field is read from its own bit offset" {
   // The whole line, not a substring of it. `inspect` prints three of the
   // sixteen fields; the other thirteen are what the state test below is for.
   assert_eq(
-    report, "block 0: entropy-coded, 10000 bytes, 1048575 literals across 43981 matches\n1 blocks, 10000 bytes decoded\n",
+    report, "block 0: entropy-coded, 10000 bytes, 39999 literals across 9999 matches\n1 blocks, 10000 bytes decoded\n",
   )
 }
 

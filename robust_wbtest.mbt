@@ -106,9 +106,11 @@ test "reject: a bvx2 block whose payload runs past the end" {
     b.push(v.to_byte())
   }
   le32r(b, 1024)
-  // A literal payload of a million bytes, which the file does not hold.
-  le32r(b, 1_000_000)
-  le32r(b, 3 << 16) // literal payload in bits 20..40
+  // A literal payload of a million bytes, which the file does not hold. The
+  // literal *count* is kept at zero so that the check on the counts does not
+  // fire first: what this test is about is the payload length.
+  le32r(b, 0) // no literals declared
+  le32r(b, 1_000_000) // literal payload in bits 20..40
   le32r(b, 0)
   le32r(b, 0)
   le32r(b, 32) // header size: exactly the 32 bytes already read
@@ -389,4 +391,45 @@ test "reject: a bvx2 table size that overflows Int32" {
   // And the message has to be about the tables, not about some downstream
   // consequence of an empty read.
   assert_true(r.contains("frequency tables"), msg=r)
+}
+
+///|
+/// A block that names more literals than the format allows is refused before
+/// the loop that would walk them.
+///
+/// `n_literals` is a twenty-bit field, so a block may name 1,048,575 of them
+/// while occupying ten kilobytes. The literal decoder's loop is bounded by that
+/// number and not by the payload, so without a cap the work a file can demand is
+/// set by a field it chooses rather than by how much data it contains - a
+/// ten-kilobyte file asking for a million iterations. The reference caps it at
+/// 40,000 in `lzfse_check_block_header_v1`.
+///
+/// The fixture is real and its tables parse, so the only thing wrong with this
+/// block is the number it declares.
+test "reject: a block that declares more literals than a block may hold" {
+  let original = read("internal/fixtures/single_bvx2.bin")
+  let v0 = word_at(original, 8)
+  // Bits 0..20 are the literal count; everything above is left as it was.
+  let patched = (v0 >> 20 << 20) | 0xFFFFFL
+  let b : Array[Byte] = []
+  for i in 0..<8 {
+    b.push(original.at(i)) // 'bvx2' and the raw length
+  }
+  let mut k = 0
+  while k < 8 {
+    b.push(((patched >> (8 * k)).to_int() & 0xFF).to_byte())
+    k = k + 1
+  }
+  for i in 16..<original.length() {
+    b.push(original.at(i))
+  }
+  let r = try {
+    let _ = decode(Bytes::from_array(b))
+    "decoded it anyway"
+  } catch {
+    e => e.to_string()
+  }
+  assert_eq(
+    r, "lzfse: block header: declares 1048575 literals, the format allows 40000",
+  )
 }

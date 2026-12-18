@@ -272,6 +272,20 @@ fn decode_lzvn_block(body : Bytes, n_raw : Int64) -> Bytes raise DecodeError {
 }
 
 ///|
+/// The most literals one block may declare, from `lzfse_internal.h`.
+///
+/// The reference encoder never writes more, and its check in
+/// `lzfse_check_block_header_v1` rejects a block that does. The bound is what
+/// makes the counts safe to use as loop bounds: `n_literals` is a 20-bit field
+/// and reaches a million, so a ten-kilobyte file could otherwise ask a decoder
+/// for a million iterations of a loop that cannot possibly satisfy them.
+const MAX_LITERALS_PER_BLOCK : Int32 = 40000
+
+///|
+/// The most matches one block may declare, from `lzfse_internal.h`.
+const MAX_MATCHES_PER_BLOCK : Int32 = 10000
+
+///|
 /// One entropy-coded block's header, in the form both versions share.
 ///
 /// `bvx1` writes these fields as a structure of 32-bit and 16-bit integers;
@@ -346,9 +360,10 @@ fn read_v1_header(cur : Cursor) -> LzfseBlock raise DecodeError {
     }
     freq.push(table)
   }
-  // The same table checks the reference applies to a decoded `bvx2` header.
-  // A `bvx1` reader has the counts in hand and could add them up while reading
-  // them, but doing it here means one implementation checks both versions.
+  // The same checks the reference applies to a decoded `bvx2` header. A `bvx1`
+  // reader has the counts in hand and could check them while reading, but doing
+  // it here means one implementation covers both versions.
+  check_counts(n_literal_bytes, n_matches)
   check_frequencies(freq)
   LzfseBlock::{
     n_raw,
@@ -401,6 +416,7 @@ fn read_v2_header(cur : Cursor) -> LzfseBlock raise DecodeError {
       detail="declares \{header_size} bytes, which cannot hold its own fields",
     )
   }
+  check_counts(n_literals, n_matches)
   // `header_size` counts from the block's magic. The caller consumed the magic
   // and this function consumed the 4-byte raw length plus the 24 packed bytes,
   // so 32 of it are already behind the cursor.
@@ -526,6 +542,37 @@ fn decode_frequency_tables(
     )
   }
   out
+}
+
+///|
+/// Checks that a block's declared counts are possible.
+///
+/// The reference rejects a block whose `n_literals` or `n_matches` exceeds what
+/// its encoder can produce, in `lzfse_check_block_header_v1`. The bound matters
+/// because both counts are loop bounds: a block may declare up to a million
+/// literals in a twenty-bit field, and a ten-kilobyte file that does would send
+/// the literal decoder through a million iterations of a loop whose payload it
+/// has already exhausted. The work is proportional to the number the file names
+/// rather than to the number of bytes it contains, which is the shape of an
+/// amplification.
+///
+/// Both versions pass through here, so a `bvx1` block is capped the same way.
+fn check_counts(
+  n_literals : Int32,
+  n_matches : Int32,
+) -> Unit raise DecodeError {
+  if n_literals > MAX_LITERALS_PER_BLOCK {
+    raise Corrupt(
+      what="lzfse: block header",
+      detail="declares \{n_literals} literals, the format allows \{MAX_LITERALS_PER_BLOCK}",
+    )
+  }
+  if n_matches > MAX_MATCHES_PER_BLOCK {
+    raise Corrupt(
+      what="lzfse: block header",
+      detail="declares \{n_matches} matches, the format allows \{MAX_MATCHES_PER_BLOCK}",
+    )
+  }
 }
 
 ///|
