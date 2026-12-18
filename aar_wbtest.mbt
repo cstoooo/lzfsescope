@@ -344,3 +344,47 @@ test "aar: a marked block with equal sizes is stored" {
   assert_eq(payload.length(), 8)
   assert_eq(payload.at(4).to_int(), 0x11)
 }
+
+///|
+/// `aar_inspect` describes an archive's blocks without decoding them.
+///
+/// Nothing exercised this function before, and it is the one part of the archive
+/// layer a caller reads as text: the totals it prints are the numbers someone
+/// uses to decide whether a file is what they think it is. A reader that added
+/// the compressed and stored byte counts to the wrong accumulator, or printed
+/// the payload offset instead of where the payload starts past the marker, would
+/// still produce output that looks right.
+///
+/// The archive is built here rather than read from a file, so every number in
+/// the expected text is one this test put in the header.
+test "aar: aar_inspect reports the blocks and the totals" {
+  let b : Array[Byte] = []
+  // A compressed block: `pbze`, 28-byte header, a four-byte stream that declares
+  // more than it produces so the block counts as compressed.
+  for v in [0x70, 0x62, 0x7A, 0x65] {
+    b.push(v.to_byte())
+  }
+  be32(b, 0) // version
+  be32(b, 4194304) // block size
+  be32(b, 0) // reserved
+  be32(b, 600) // raw size
+  be32(b, 0) // reserved
+  be32(b, 16) // payload size
+  stored_stream(b, [0xAA, 0xBB, 0xCC, 0xDD])
+  // A stored block: no marker, 16-byte header.
+  be32(b, 0)
+  be32(b, 10) // raw size
+  be32(b, 0)
+  be32(b, 10) // payload size, the same, so stored
+  for i in 0..<10 {
+    b.push((0x60 + i).to_byte())
+  }
+  let report = aar_inspect(Bytes::from_array(b)) catch {
+    e => fail(e.to_string())
+  }
+  // The whole text. Two compressed-looking blocks would be a different report,
+  // and the two byte totals are the numbers a caller acts on.
+  assert_eq(
+    report, "2 blocks (1 compressed), 610 bytes of archive, 16 compressed and 10 stored\nblock size 4194304\nblock 0: lzfse, 600 bytes from 16 at 28\nblock 1: stored, 10 bytes from 10 at 60\n",
+  )
+}
