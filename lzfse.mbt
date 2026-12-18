@@ -687,6 +687,11 @@ fn decode_literals(
 ) -> Bytes raise DecodeError {
   let table = build_literal_table(LITERAL_STATES, freq)
   let stream = BitStream::start(payload, trailing_bits)
+  // A `Buffer`, not a sized `Array` written by index. The count is known, so
+  // sizing up front looks like the obvious win; measured on a 200 kB fixture and
+  // on a 4 MB stream it is inside the noise either way, and the `Buffer` is the
+  // shorter code. Same result for the `push`-by-`at` change to the literal run
+  // in `decode_lmd`: the wasm-gc runtime already does this well.
   let out = Buffer()
   let mut s0 = initial[0]
   let mut s1 = initial[1]
