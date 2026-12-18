@@ -50,7 +50,11 @@
 
 ### Verification
 
-- 68 tests, native and wasm, `moon check --deny-warn` clean.
+- 69 tests, native and wasm, `moon check --deny-warn` clean.
+- Two tests were checking less than they claimed and now do: the frequency
+  prefix test never used its loop variable, so it checked one of thirty-two
+  prefixes thirty-two times, and the truncation test asserted that every prefix
+  fails including the complete stream, which must succeed.
 - 9 generated fixtures still match Apple's decoder byte for byte.
 - Every `.car` on this machine, 1,140 files, 175,222 streams, compared with
   Apple's decoder: 0 differ, 0 it decodes and this refuses.
